@@ -17,6 +17,7 @@
     "skills": "node scripts/skills-inventory.mjs",
     "deploy": "node scripts/build.mjs && node scripts/sync.mjs",
     "list": "node scripts/cli.mjs list",
+    "quota": "node scripts/cli.mjs quota",
     "test": "node --test \"tests/**/*.test.mjs\""
   },
   "engines": {
