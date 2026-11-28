@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// agent-os hub lifecycle: start (detached), run (foreground), status, stop.
+// agent-os hub lifecycle: start (detached), run (foreground), status, stop, open (panel in the browser).
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -9,6 +9,7 @@ import { createHub, hubPort, sendJson, readJson, ensureToken, HOST } from './ser
 import { route, normalizeTask, recordDecision } from './router.mjs';
 import { readAllQuota } from '../scripts/quota.mjs';
 import { createWorkers } from './workers.mjs';
+import { apiRoutes, createStream } from './api.mjs';
 import { openDb, getMeta, setMeta } from './db.mjs';
 import { ingestSpool } from './ingest.mjs';
 import { collectTranscripts } from './collector.mjs';
@@ -92,9 +93,10 @@ function workerRoutes(db, workers, onShutdown) {
   ];
 }
 
-export function baseRoutes(db, { readQuota = readAllQuota, workers = null, onShutdown = null } = {}) {
+export function baseRoutes(db, { readQuota = readAllQuota, workers = null, onShutdown = null, stream = null } = {}) {
   return [
     ...(workers ? workerRoutes(db, workers, onShutdown) : []),
+    ...apiRoutes(db, { readQuota, workers, stream }),
     {
       method: 'POST',
       path: '/route',
@@ -173,6 +175,7 @@ export async function runForeground({ home = agentOsHome(), port = hubPort() } =
     } finally { slowBusy = false; }
   };
   const workers = createWorkers({ db, home });
+  const stream = createStream(db);
   workers.recover();
   tick();
   slow();
@@ -185,9 +188,10 @@ export async function runForeground({ home = agentOsHome(), port = hubPort() } =
     clearInterval(timer);
     clearInterval(slowTimer);
     workers.shutdown();
+    stream.close();
     hub.close().finally(() => { db.close(); process.exit(0); });
   };
-  const hub = createHub({ home, port, routes: baseRoutes(db, { workers, onShutdown: shutdown }) });
+  const hub = createHub({ home, port, routes: baseRoutes(db, { workers, onShutdown: shutdown, stream }) });
   const bound = await hub.listen();
   const file = pidPath(home);
   fs.writeFileSync(file, JSON.stringify({ pid: process.pid, port: bound, started_at: new Date().toISOString() }));
@@ -271,12 +275,29 @@ async function stop(home) {
   return 0;
 }
 
+// The token rides in the fragment: the browser never sends it to the server and it is not in any query string.
+export function panelUrl(port, token) {
+  return `http://${HOST}:${port}/#token=${token}`;
+}
+
+async function open(home) {
+  if (!(await runningHub(home)) && (await start(home)) !== 0) return 1;
+  const info = await runningHub(home);
+  const url = panelUrl(info.port, ensureToken(home));
+  const [cmd, args] = process.platform === 'win32' ? ['cmd.exe', ['/d', '/c', 'start', '""', `"${url}"`]]
+    : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
+  spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true }).unref();
+  // Only the address is printed; the token stays out of terminal logs.
+  console.log(`panel acildi: http://${HOST}:${info.port}/ (token adresin # kisminda)`);
+  return 0;
+}
+
 async function main() {
   const cmd = process.argv[2] || 'status';
   const home = agentOsHome();
   if (cmd === 'run') { await runForeground({ home }); return; }
-  const fn = { start, status, stop }[cmd];
-  if (!fn) { console.error('kullanim: hub/cli.mjs start|status|stop|run'); process.exit(2); }
+  const fn = { start, status, stop, open }[cmd];
+  if (!fn) { console.error('kullanim: hub/cli.mjs start|status|stop|open|run'); process.exit(2); }
   process.exitCode = await fn(home);
 }
 
