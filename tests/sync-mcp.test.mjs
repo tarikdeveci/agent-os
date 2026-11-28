@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { mergeClaudeJson, mergeCodexToml, tomlString, bridgeCommand } from '../scripts/sync-mcp.mjs';
+import { mergeClaudeJson, mergeCodexToml, tomlString, bridgeCommand, READ_ONLY_TOOLS } from '../scripts/sync-mcp.mjs';
 
 const SCRIPT = path.resolve(import.meta.dirname, '..', 'scripts', 'sync-mcp.mjs');
 const CMD = { command: 'C:\\Program Files\\nodejs\\node.exe', args: ['C:\\x\\agent-os\\hub\\mcp.mjs'] };
@@ -39,14 +39,16 @@ test('mergeClaudeJson adds our server, keeps others and the file format', () => 
 
 test('mergeCodexToml appends once, replaces in place and keeps foreign tables', () => {
   const once = mergeCodexToml(TOML, CMD);
-  assert.match(once, /\[mcp_servers\.agent-os\]\ncommand = 'C:\\Program Files\\nodejs\\node\.exe'\nargs = \['C:\\x\\agent-os\\hub\\mcp\.mjs'\]\nstartup_timeout_sec = 10\n$/);
+  assert.match(once, /\[mcp_servers\.agent-os\]\ncommand = 'C:\\Program Files\\nodejs\\node\.exe'\nargs = \['C:\\x\\agent-os\\hub\\mcp\.mjs'\]\nstartup_timeout_sec = 10\n\n\[mcp_servers\.agent-os\.tools\.route_task\]\napproval_mode = 'approve'\n/);
+  assert.match(once, /\[mcp_servers\.agent-os\.tools\.get_quota\]\napproval_mode = 'approve'\n$/);
+  assert.doesNotMatch(once, /tools\.(dispatch_task|approve_run)/);
   assert.ok(once.startsWith(TOML.trimEnd()));
   assert.equal(mergeCodexToml(once, CMD), once);
   const middle = `a = 1\n\n[mcp_servers."agent-os"]\ncommand = 'old'\n\n[mcp_servers.agent-os.env]\nY = "2"\n\n[other]\nb = 2\n`;
   const fixed = mergeCodexToml(middle, CMD);
-  assert.equal((fixed.match(/agent-os/g) || []).length, 2);
+  assert.equal((fixed.match(/agent-os/g) || []).length, 2 + READ_ONLY_TOOLS.length);
   assert.ok(!fixed.includes("'old'") && !fixed.includes('Y = "2"'));
-  assert.match(fixed, /startup_timeout_sec = 10\n\n\[other\]\nb = 2\n$/);
+  assert.match(fixed, /tools\.get_quota\]\napproval_mode = 'approve'\n\n\[other\]\nb = 2\n$/);
   assert.equal(mergeCodexToml(fixed, CMD), fixed);
   assert.equal(mergeCodexToml('a = 1\r\n', CMD).includes('\r\n[mcp_servers.agent-os]\r\n'), true);
   assert.equal(tomlString("C:\\it's"), '"C:\\\\it\'s"');

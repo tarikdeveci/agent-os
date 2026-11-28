@@ -12,6 +12,7 @@ import { ROOT, writeFileAtomic } from './lib.mjs';
 import { diffText } from './diff.mjs';
 
 export const NAME = 'agent-os';
+export const READ_ONLY_TOOLS = ['route_task', 'get_run', 'list_runs', 'get_quota'];
 
 export function bridgeCommand(repoRoot = ROOT, node = process.execPath) {
   return { command: node, args: [path.join(repoRoot, 'hub', 'mcp.mjs')] };
@@ -51,6 +52,8 @@ export function mergeCodexToml(raw, cmd) {
     `command = ${tomlString(cmd.command)}`,
     `args = [${cmd.args.map(tomlString).join(', ')}]`,
     'startup_timeout_sec = 10',
+    // codex exec cannot ask, so read-only tools are pre-approved; dispatch and approve still ask.
+    ...READ_ONLY_TOOLS.flatMap((t) => ['', `[mcp_servers.${NAME}.tools.${t}]`, "approval_mode = 'approve'"]),
   ];
   const lines = raw.split(/\r?\n/);
   const out = [];
