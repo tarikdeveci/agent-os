@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { agentOsHome } from '../scripts/hooks/state.mjs';
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 const SCHEMA = new URL('./schema.sql', import.meta.url);
 
 // node:sqlite is experimental in Node 22; keep its one-time warning off stderr.
@@ -54,7 +54,10 @@ function migrate(db) {
   db.exec('BEGIN');
   try {
     for (let v = current + 1; v <= SCHEMA_VERSION; v++) {
-      for (const sql of STEPS[v] || []) db.exec(sql);
+      for (const sql of STEPS[v] || []) {
+        // A column that already exists (partly migrated or downgraded db) is not an error.
+        try { db.exec(sql); } catch (err) { if (!/duplicate column name/i.test(err.message)) throw err; }
+      }
     }
     setMeta(db, 'schema_version', SCHEMA_VERSION);
     db.exec('COMMIT');
@@ -67,4 +70,6 @@ const STEPS = {
     .map((c) => `ALTER TABLE runs ADD COLUMN ${c}`),
   3: [`CREATE TABLE IF NOT EXISTS run_embeddings (run_id TEXT NOT NULL, model TEXT NOT NULL, dim INTEGER NOT NULL,
     vec BLOB NOT NULL, ts TEXT NOT NULL, PRIMARY KEY (run_id, model))`],
+  // A reply resumes the parent's agent session in the parent's working folder.
+  4: ['resume_session TEXT', 'workdir TEXT'].map((c) => `ALTER TABLE runs ADD COLUMN ${c}`),
 };

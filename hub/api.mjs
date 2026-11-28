@@ -8,7 +8,9 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { sendJson, readJson } from './server.mjs';
 import { readAllQuota } from '../scripts/quota.mjs';
+import os from 'node:os';
 import { worktreeDir } from './worktree.mjs';
+import { threadOf } from './thread.mjs';
 
 const execFileP = promisify(execFile);
 const MAX_BUFFERED = 1024 * 1024; // a stalled SSE client is dropped past this
@@ -21,6 +23,19 @@ const LIST_COLS = `id, source, account, target, model, method, status, reason, p
   agent_type, transcript, branch, task, summary, score, cwd, sandbox, exit_code, created_at, started_at, ended_at`;
 
 function bad(msg, status = 400) { throw Object.assign(new Error(msg), { status }); }
+
+// Workers throw TypeError for bad input: 404 for an unknown run, 409 while it still runs, else 400.
+function workerCall(res, fn) {
+  let out;
+  try { out = fn(); } catch (err) {
+    if (!(err instanceof TypeError)) throw err;
+    const msg = err.message.replace(/^(dispatch|route task): /, '');
+    const code = /not found/.test(msg) ? 404 : /wait until it ends/.test(msg) ? 409 : 400;
+    return sendJson(res, code, { error: msg });
+  }
+  sendJson(res, 200, out);
+}
+
 const clip = (s, n) => (typeof s === 'string' && s.length > n ? `${s.slice(0, n)}...` : s);
 
 /** Filters: status, account (account or routed target), project, limit (1..500, default 100). */
@@ -72,7 +87,31 @@ export async function runDetail(db, id, home = null) {
     .get(id) ?? null;
   const approvals = db.prepare('SELECT id, risk, status, note, created_at, decided_at FROM approvals WHERE run_id = ? ORDER BY id').all(id);
   const children = db.prepare(`SELECT ${LIST_COLS} FROM runs WHERE parent_id = ? ORDER BY started_at`).all(id);
-  return { run: { ...run, prompt: clip(run.prompt, 20000) }, events, route, approvals, children, transcript: run.transcript, branch: run.branch, diff: await diffStat(home, run) };
+  return { run: { ...run, prompt: clip(run.prompt, 20000) }, events, route, approvals, children, transcript: run.transcript, branch: run.branch,
+    diff: await diffStat(home, run), thread: threadOf(db, id) };
+}
+
+/**
+ * Folders the panel offers for a new request: recent working folders first, then git repos one or
+ * two levels under the projects root (AGENT_OS_PROJECTS_ROOT, default ~/Desktop/uygulamalar).
+ */
+export function knownFolders(db, root = process.env.AGENT_OS_PROJECTS_ROOT || path.join(os.homedir(), 'Desktop', 'uygulamalar')) {
+  const out = new Set();
+  const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+  for (const r of db.prepare("SELECT cwd FROM runs WHERE source = 'hub' AND cwd IS NOT NULL GROUP BY cwd ORDER BY MAX(created_at) DESC LIMIT 20").all()) {
+    if (isDir(r.cwd)) out.add(r.cwd);
+  }
+  const subdirs = (p) => {
+    try {
+      return fs.readdirSync(p, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && !d.name.startsWith('.') && d.name !== 'node_modules').map((d) => path.join(p, d.name));
+    } catch { return []; }
+  };
+  for (const a of subdirs(root)) {
+    if (fs.existsSync(path.join(a, '.git'))) out.add(a);
+    else for (const b of subdirs(a)) if (fs.existsSync(path.join(b, '.git'))) out.add(b);
+  }
+  return [...out].slice(0, 100);
 }
 
 export function pendingApprovals(db) {
@@ -236,6 +275,29 @@ export function apiRoutes(db, { readQuota = readAllQuota, workers = null, stream
       },
     },
     { method: 'GET', path: '/api/approvals', handler: (req, res) => sendJson(res, 200, pendingApprovals(db)) },
+    { method: 'GET', path: '/api/folders', handler: (req, res) => sendJson(res, 200, { folders: knownFolders(db) }) },
+    {
+      method: 'POST',
+      path: '/api/runs',
+      handler: async (req, res) => {
+        const b = await readJson(req);
+        if (!b || typeof b !== 'object') bad('body must be an object');
+        if (b.writes !== undefined && typeof b.writes !== 'boolean') bad('writes must be boolean');
+        if (needWorkers(res)) return;
+        const task = { writes: b.writes ? 'cwd' : 'none', ...(b.kind ? { kind: b.kind } : {}) };
+        workerCall(res, () => workers.dispatch({ prompt: b.prompt, cwd: b.cwd, target: b.target ?? 'auto', task, fallback: true }));
+      },
+    },
+    {
+      method: 'POST',
+      path: new RegExp(`^/api/runs/${RUN_ID}/reply$`),
+      handler: async (req, res, m) => {
+        const b = await readJson(req);
+        if (needWorkers(res)) return;
+        workerCall(res, () => workers.reply(m[1], b?.prompt));
+      },
+    },
+
     {
       method: 'POST',
       path: /^\/api\/approvals\/(\d{1,12})$/,

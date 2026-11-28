@@ -13,7 +13,7 @@ import { addWorktree } from './worktree.mjs';
 import { readAllQuota } from '../scripts/quota.mjs';
 
 const MAX_PROMPT = 20000;
-const EVENT_CHARS = 4000;
+const EVENT_CHARS = 20000; // the panel rebuilds the conversation from these lines
 const SUMMARY_CHARS = 500;
 const STDERR_KEEP = 2000;
 export const LIMITS = { claude: 2, codex: 2 };
@@ -63,10 +63,12 @@ export function workerCommand(run, { env = process.env, home = os.homedir() } = 
   if (run.target === 'codex') {
     const args = ['exec', '--json', '-s', run.sandbox || 'read-only', '--skip-git-repo-check', '-C', run.workdir];
     if (run.model) args.push('-m', run.model);
+    if (run.resume_session) args.push('resume', run.resume_session);
     return { cmd: codexBin(env), args: [...args, '-'] };
   }
   const args = ['-p', '--output-format', 'stream-json', '--verbose'];
   if (run.model) args.push('--model', run.model);
+  if (run.resume_session) args.push('--resume', run.resume_session);
   if (run.sandbox === 'workspace-write') args.push('--permission-mode', 'acceptEdits');
   // A shell can write files too, so a read-only worker gets none.
   else args.push('--disallowedTools', 'Edit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell');
@@ -110,15 +112,30 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
     queued: db.prepare("SELECT * FROM runs WHERE source = 'hub' AND status = 'queued' ORDER BY created_at, id"),
     setStatus: db.prepare('UPDATE runs SET status = ? WHERE id = ?'),
     running: db.prepare("UPDATE runs SET status = 'running', pid = ?, branch = ?, started_at = ? WHERE id = ?"),
+    thread: db.prepare('UPDATE runs SET parent_id = ?, resume_session = ?, workdir = ? WHERE id = ?'),
+    workdir: db.prepare('UPDATE runs SET workdir = ? WHERE id = ?'),
     session: db.prepare('UPDATE runs SET session_id = ? WHERE id = ? AND session_id IS NULL'),
     end: db.prepare('UPDATE runs SET status = ?, exit_code = ?, summary = ?, ended_at = ? WHERE id = ?'),
     event: db.prepare('INSERT INTO events (ts, account, event, session_id, run_id, data) VALUES (?, ?, ?, ?, ?, ?)'),
   };
   const tx = (fn) => { db.exec('BEGIN'); try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } };
 
+  const PICKABLE = ['claude', 'claude2', 'codex'];
+
+  /** A reply continues a finished run's agent session, same account, folder and permissions. */
+  function reply(parentId, prompt) {
+    const parent = typeof parentId === 'string' ? st.get.get(parentId) : null;
+    if (!parent || parent.source !== 'hub') bad('run not found');
+    if (!FINAL.includes(parent.status)) bad(`run is ${parent.status}; wait until it ends`);
+    if (!parent.session_id) bad('run has no agent session to continue');
+    return dispatch({ prompt, cwd: parent.cwd, target: parent.target, task: { kind: 'other', writes: parent.sandbox === 'workspace-write' ? 'cwd' : 'none' },
+      _parent: parent });
+  }
+
   function dispatch(input = {}) {
     if (!input || typeof input !== 'object') bad('body must be an object');
     const { prompt, cwd } = input;
+    if (input.target !== undefined && input.target !== 'auto' && !PICKABLE.includes(input.target)) bad(`target must be auto or one of ${PICKABLE.join(', ')}`);
     if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > MAX_PROMPT) bad(`prompt must be 1 to ${MAX_PROMPT} chars`);
     if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) bad('cwd must be an absolute path');
     try { if (!fs.statSync(cwd).isDirectory()) bad('cwd is not a directory'); } catch (e) { if (e instanceof TypeError) throw e; bad('cwd does not exist'); }
@@ -129,15 +146,33 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
     let near = null;
     try { near = similarRuns(db, task); } catch { /* retrieval is a hint, never a failure */ }
     const decision = route(task, { quota, similarRuns: near });
+    const parent = input._parent || null;
+    if (PICKABLE.includes(input.target) && (parent || input.target !== decision.target)) {
+      // The user picked who does it; risk and approval still come from the router.
+      const wasClaude = decision.target === 'claude' || decision.target === 'claude2' || decision.target === 'interactive';
+      decision.target = input.target;
+      decision.model = input.target === 'codex' ? null : (parent ? parent.model : (wasClaude ? decision.model : null) || 'sonnet');
+      decision.method = 'worker';
+      decision.reason = parent ? 'aynı konuşmanın devamı' : `kullanıcı seçti: ${input.target}; yönlendirici: ${decision.reason}`;
+      if (input.target === 'codex') decision.sandbox = task.writes === 'none' ? 'read-only' : 'workspace-write';
+    }
+    if (decision.target === 'interactive' && input.fallback === true) {
+      // Asked from the panel: there is no interactive session to hand it to, so a Claude worker takes it.
+      decision.target = 'claude';
+      decision.model = decision.model || 'sonnet';
+      decision.method = 'worker';
+      decision.reason = `${decision.reason}; panelden istendi, Claude işçisi yapıyor`;
+    }
     if (decision.target === 'interactive') {
       return { run_id: null, status: 'interactive', decision, decision_id: recordDecision(db, task, decision) };
     }
     const runId = newRunId();
     const status = decision.approval ? 'awaiting_approval' : 'queued';
-    const sandbox = decision.sandbox || (task.writes === 'none' ? 'read-only' : 'workspace-write');
+    const sandbox = parent ? parent.sandbox : decision.sandbox || (task.writes === 'none' ? 'read-only' : 'workspace-write');
     tx(() => {
       st.insertRun.run(runId, decision.target, decision.target, decision.model, decision.method, status, decision.reason,
         path.basename(cwd), clip(prompt.replace(/\s+/g, ' ').trim(), 200), cwd, prompt, sandbox, iso());
+      if (parent) st.thread.run(parent.id, parent.session_id, parent.workdir, runId);
       if (decision.approval) st.insertApproval.run(runId, decision.risk.join(','), iso());
       recordDecision(db, task, decision, runId);
     });
@@ -162,7 +197,9 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
     try {
       let workdir = run.cwd;
       let branch = null;
-      if (run.sandbox === 'workspace-write') ({ path: workdir, branch } = addWorktree(run.cwd, run.id, home));
+      if (run.workdir) workdir = run.workdir; // a reply works where its conversation started
+      else if (run.sandbox === 'workspace-write') ({ path: workdir, branch } = addWorktree(run.cwd, run.id, home));
+      st.workdir.run(workdir, run.id);
       const { cmd, args } = commandFor({ ...run, workdir }, { env, home: userHome });
       const child = spawn(cmd, args, { cwd: workdir, env: workerEnv(env, run.target, run.id, userHome), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
       entry.child = child;
@@ -260,5 +297,5 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
     procs.clear();
   }
 
-  return { dispatch, approve: (id, note) => decide(id, true, note), reject: (id, note) => decide(id, false, note), stop, pump, recover, shutdown, active: () => procs.size };
+  return { dispatch, reply, approve: (id, note) => decide(id, true, note), reject: (id, note) => decide(id, false, note), stop, pump, recover, shutdown, active: () => procs.size };
 }
