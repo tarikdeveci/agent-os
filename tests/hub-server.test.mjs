@@ -152,7 +152,11 @@ test('cli start, status and stop manage a detached hub', () => {
     mkdirSync(path.join(home, 'spool'));
     writeFileSync(path.join(home, 'spool', 'events-2026-11-28.jsonl'),
       JSON.stringify({ ts: '2026-11-28T10:00:00Z', account: 'claude', event: 'Stop', session_id: 's' }) + '\n');
-    assert.equal(run('status').status, 1);
+    writeFileSync(path.join(home, 'hub.pid'), JSON.stringify({ pid: 999999, port: 1 }));
+    const stale = run('status');
+    assert.equal(stale.status, 1);
+    assert.match(stale.stdout, /eski hub\.pid silindi/);
+    assert.ok(!existsSync(path.join(home, 'hub.pid')));
     const s = run('start');
     assert.equal(s.status, 0, s.stderr);
     assert.match(s.stdout, /hub basladi/);

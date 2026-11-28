@@ -229,7 +229,14 @@ async function start(home) {
 
 async function status(home) {
   const info = await runningHub(home);
-  if (!info) { console.log('hub calismiyor'); return 1; }
+  if (!info) {
+    // A crash leaves hub.pid behind; drop it so the next start sees a clean home.
+    if (fs.existsSync(pidPath(home))) {
+      try { fs.unlinkSync(pidPath(home)); console.log('eski hub.pid silindi (hub cokmus)'); } catch { /* ignore */ }
+    }
+    console.log('hub calismiyor');
+    return 1;
+  }
   console.log(`hub calisiyor: http://${HOST}:${info.port} (pid ${info.pid}, baslangic ${info.started_at})`);
   try {
     const r = await fetch(`http://${HOST}:${info.port}/status`, {

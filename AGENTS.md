@@ -8,7 +8,10 @@ This repository is the **single source of truth** for a fleet of specialized sub
 - Never hand-edit files in `dist/` or in the installed `~/.claude/agents` / `~/.codex/agents` directories — they are generated and carry an `agent-os: managed file` marker.
 - Global instructions live in `context/` (`core.md`, `claude.md`, `codex.md`, `skills/<name>/SKILL.md`). Edit there, never in `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` or `~/.claude/skills/`; preview with `npm run sync:context` and write only after the user approves the diff (`-- --yes`).
 - Hook and statusline code lives in `scripts/hooks/`; installing it into the Claude settings files (`npm run sync:hooks -- --yes`) also needs the user's approval of the diff.
-- Run `npm test` after any change to `scripts/` or `context/`.
+- The local hub lives in `hub/` (`npm run hub`, `hub:status`, `hub:stop`; port 7077 or `AGENT_OS_HUB_PORT`). Its data, token (`hub.token`) and `hub.db` live in `~/.agent-os/`; never print or commit the token. Routing rules are in `routing/rules.json`.
+- MCP registration (`npm run sync:mcp`) and the Startup shortcut (`npm run hub:autostart`) change live files outside the repo: show the diff and write with `-- --yes` only after the user approves it.
+- If the `agent-os` MCP tools are available, use `route_task` and `get_quota` before choosing an account; `dispatch_task` and `approve_run` start or unblock real work, so use them only when the user asked for that.
+- Run `npm test` after any change to `scripts/`, `hub/` or `context/`.
 - Keep the repo clean: no scratch scripts, backups, or temp output committed.
 
 ## The roster you can route work to

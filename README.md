@@ -121,6 +121,40 @@ Every hook fails open: an error means allow, exit 0, nothing on stdout. `AGENT_O
 
 ---
 
+## Hub (local control plane)
+
+The hub is a small local server that collects what the hooks write, decides which account a task should go to, and runs Claude and Codex workers on request. It only listens on `127.0.0.1`.
+
+| Command | What it does |
+|---------|--------------|
+| `npm run hub` | starts the hub in the background, or prints its address if it is already running |
+| `npm run hub:status` | pid, port, last spool ingest and pending approval count; removes a `hub.pid` left by a crash |
+| `npm run hub:stop` | asks the hub to stop its workers and exit, then kills it if it does not |
+| `npm run hub:autostart` | diff for a Startup folder shortcut (`agent-os-hub.lnk`) that runs `npm run hub` at login; `-- --yes` writes it, `-- --remove --yes` deletes it |
+
+- **Port:** `7077`, or `AGENT_OS_HUB_PORT`.
+- **Token:** every endpoint except `/health` needs `Authorization: Bearer <token>`; the token is created on first start in `~/.agent-os/hub.token`. Requests with a foreign `Host` header get 421.
+- **Data:** everything lives under `~/.agent-os/` (or `AGENT_OS_HOME`): `hub.db` (SQLite: events, runs, routing decisions, approvals, quota snapshots; events older than 90 days are pruned), `hub.pid`, `hub.log`, `spool/` (hook output), `quota/`, `worktrees/<run>` for workers that write.
+- **Routing:** `routing/rules.json` maps a task kind to an account; an account at 85% or more of its 5 hour window is skipped, quota older than 30 minutes counts as unknown, and risky tasks (more than 10 files, writes outside the working folder, destructive or external actions) wait for an approval.
+- **Workers:** at most 2 Claude and 2 Codex at once. `claude2` runs with `CLAUDE_CONFIG_DIR=~/.claude-hesap2`. API key variables are dropped from the worker environment, so workers always use the subscription logins.
+- **Hooks do not depend on the hub.** They only append to the spool; the hub reads it every 5 seconds when it runs and catches up when it starts.
+
+### MCP tools
+`hub/mcp.mjs` is a stdio MCP bridge to the hub. `npm run sync:mcp` shows the diff for `~/.claude.json`, `~/.claude-hesap2/.claude.json` and `~/.codex/config.toml`; `-- --yes` writes only the `agent-os` entry and skips missing files. Tools:
+
+| Tool | Hub call |
+|------|----------|
+| `route_task` | `POST /route`: which account should take this task, and why |
+| `dispatch_task` | `POST /dispatch`: run a prompt on a worker (may wait for approval) |
+| `get_run` | `GET /runs/:id`: a run and its last 20 events |
+| `list_runs` | `GET /runs`: recent runs |
+| `get_quota` | `GET /quota`: 5 hour and weekly usage per account |
+| `approve_run` | `POST /runs/:id/approve` or `/reject` |
+
+In Codex the four read-only tools are pre-approved (`approval_mode = 'approve'`), because `codex exec` cannot ask; `dispatch_task` and `approve_run` still ask. When the hub is down, every tool returns a short error that says to run `npm run hub`.
+
+---
+
 ## Using the agents
 
 ### In Claude Code
@@ -193,8 +227,10 @@ Frontmatter keys:
 ```
 agents/<domain>/*.md   source of truth (one file per agent)
 context/               source for global CLAUDE.md / AGENTS.md and on-demand skills
-scripts/               build · sync · sync-context · sync-hooks · skills-inventory · quota · cli · lib
+scripts/               build · sync · sync-context · sync-hooks · sync-mcp · hub-autostart · skills-inventory · quota · cli · lib
 scripts/hooks/         Claude Code hooks and statusline (events, policy, state, statusline)
+hub/                   local hub: server, cli, db, ingest, collector, router, workers, MCP bridge
+routing/rules.json     task kind → account rules for the router
 tests/                 node:test suite (npm test)
 dist/codex/*.toml      generated Codex agents (committed)
 dist/registry.json     generated roster

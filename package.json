@@ -23,6 +23,7 @@
     "hub": "node hub/cli.mjs start",
     "hub:status": "node hub/cli.mjs status",
     "hub:stop": "node hub/cli.mjs stop",
+    "hub:autostart": "node scripts/hub-autostart.mjs",
     "test": "node --test \"tests/**/*.test.mjs\""
   },
   "engines": {
