@@ -127,9 +127,19 @@ function renderRuns() {
         el('span', {}, runAccount(r)),
         el('span', { class: 'opt' }, r.model || ''),
         el('span', { class: 'opt' }, fmtDur(r)),
+        el('span', { class: 'opt', title: r.score ? 'Codex puanı' : null }, r.score ? `${r.score}/5` : ''),
         el('span', { class: 'step opt', title: step }, step)),
       children.length ? el('ul', { role: 'group' }, children.map(node)) : null);
   };
+  const avg = new Map();
+  for (const r of runs) {
+    if (!r.score) continue;
+    const a = avg.get(r.target) || { sum: 0, n: 0 };
+    avg.set(r.target, { sum: a.sum + r.score, n: a.n + 1 });
+  }
+  $('scores').textContent = avg.size
+    ? `Ortalama puan: ${[...avg].map(([t, a]) => `${t} ${(a.sum / a.n).toFixed(1)} (${a.n})`).join(', ')}`
+    : '';
   const roots = kids.get(null) || [];
   $('runs').replaceChildren(...(roots.length ? roots.map(node) : [el('li', { class: 'empty' }, 'İş yok.')]));
 }
@@ -156,7 +166,7 @@ async function select(id) {
   $('detail').replaceChildren(...[
     el('dl', { class: 'kv' },
       kv('İş', runTitle(r)), kv('Durum', STATUS_TR[r.status] ?? r.status), kv('Hesap', runAccount(r)), kv('Model', r.model),
-      kv('Proje', r.project), kv('Süre', fmtDur(r)), kv('Özet', r.summary),
+      kv('Proje', r.project), kv('Süre', fmtDur(r)), kv('Özet', r.summary), kv('Puan', r.score ? `${r.score}/5` : null),
       kv('Yönlendirme', d.route ? `${d.route.target}${d.route.rule_id ? ` (${d.route.rule_id})` : ''}: ${d.route.reason || ''}` : r.reason),
       kv('Branch', d.branch), kv('Transkript', d.transcript), kv('Çalışma klasörü', r.cwd)),
     r.source === 'hub' && ACTIVE.includes(r.status) ? el('div', { class: 'actions' }, el('button', { class: 'danger', type: 'button', onclick: () => stopRun(r.id) }, 'Durdur')) : null,

@@ -26,6 +26,7 @@
     "hub:open": "node hub/cli.mjs open",
     "hub:autostart": "node scripts/hub-autostart.mjs",
     "eval:routing": "node evals/routing/run.mjs",
+    "eval:quality": "node evals/quality/score.mjs",
     "test": "node --test \"tests/**/*.test.mjs\""
   },
   "engines": {

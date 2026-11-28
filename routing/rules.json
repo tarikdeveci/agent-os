@@ -4,6 +4,7 @@
   "stale_min": 30,
   "max_claude_subagents": 2,
   "cost_weights": { "opus": 5, "sonnet": 1, "haiku": 0.3, "codex": 1, "interactive": 1 },
+  "quality": { "score_share": 0.2, "max_daily_scores": 5, "timeout_s": 180 },
   "rules": [
     {
       "id": "browser",
