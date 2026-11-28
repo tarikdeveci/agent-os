@@ -7,6 +7,7 @@ import { mkdir, writeFile, rm, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { ROOT, loadAgents, renderCodex, toSnake } from './lib.mjs';
 import { loadContext, renderContext, approxTokens, findBannedDashes, listContextFiles } from './context.mjs';
+import { TOOLS as MCP_TOOLS } from '../hub/mcp.mjs';
 
 // Banned dashes in context/** then fail the build.
 const STRICT_DASHES = true;
@@ -56,3 +57,7 @@ await mkdir(path.join(ROOT, 'dist', 'context'), { recursive: true });
 await writeFile(path.join(ROOT, 'dist', 'context', 'CLAUDE.md'), claudeOut, 'utf8');
 await writeFile(path.join(ROOT, 'dist', 'context', 'AGENTS.md'), codexOut, 'utf8');
 console.log(`context: claude ~${approxTokens(claudeOut)} token, codex ~${approxTokens(codexOut)} token`);
+
+// ---- mcp: every session loads the tool list, so keep an eye on its size ----
+const mcpList = JSON.stringify(MCP_TOOLS.map(({ call: _c, ...t }) => t));
+console.log(`mcp: ${MCP_TOOLS.length} arac, ~${approxTokens(mcpList)} token`);

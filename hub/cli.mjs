@@ -51,6 +51,7 @@ export async function runningHub(home = agentOsHome()) {
 }
 
 const RUN_ACTION = /^\/runs\/([A-Za-z0-9_:-]{1,120})\/(approve|reject|stop)$/;
+const RUN_ONE = /^\/runs\/([A-Za-z0-9_:-]{1,120})$/;
 
 function workerRoutes(db, workers, onShutdown) {
   return [
@@ -124,6 +125,25 @@ export function baseRoutes(db, { readQuota = readAllQuota, workers = null, onShu
       handler: (req, res, m, url) => {
         const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 50, 1), 500);
         sendJson(res, 200, db.prepare('SELECT * FROM runs ORDER BY started_at DESC LIMIT ?').all(limit));
+      },
+    },
+    {
+      method: 'GET',
+      path: RUN_ONE,
+      handler: (req, res, m) => {
+        const run = db.prepare('SELECT * FROM runs WHERE id = ?').get(m[1]);
+        if (!run) return sendJson(res, 404, { error: 'run not found' });
+        const events = db.prepare('SELECT ts, event, data FROM events WHERE run_id = ? ORDER BY id DESC LIMIT 20').all(m[1]).reverse();
+        sendJson(res, 200, { run, events });
+      },
+    },
+    {
+      method: 'GET',
+      path: '/quota',
+      handler: (req, res) => {
+        let quota = [];
+        try { quota = readQuota(); } catch { /* reported as empty */ }
+        sendJson(res, 200, quota);
       },
     },
   ];

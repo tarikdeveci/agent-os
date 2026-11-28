@@ -15,6 +15,7 @@
     "sync:dry": "node scripts/sync.mjs --dry",
     "sync:context": "node scripts/sync-context.mjs",
     "sync:hooks": "node scripts/sync-hooks.mjs",
+    "sync:mcp": "node scripts/sync-mcp.mjs",
     "skills": "node scripts/skills-inventory.mjs",
     "deploy": "node scripts/build.mjs && node scripts/sync.mjs",
     "list": "node scripts/cli.mjs list",
