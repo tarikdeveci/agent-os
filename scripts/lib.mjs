@@ -18,6 +18,8 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(__dirname, '..');
 export const AGENTS_DIR = path.join(ROOT, 'agents');
+// Ownership marker written into every file agent-os manages.
+export const CONTEXT_MARKER = 'agent-os: managed file';
 
 const CLAUDE_KEYS = ['name', 'description', 'tools', 'model'];
 
