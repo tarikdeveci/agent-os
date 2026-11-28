@@ -1,0 +1,178 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import os from 'node:os';
+import path from 'node:path';
+import { openDb } from '../hub/db.mjs';
+import { createWorkers, workerEnv, workerCommand, newRunId } from '../hub/workers.mjs';
+
+// Fake worker: echoes its env, then succeeds, fails or hangs depending on the prompt.
+const FAKE = `let s = '';
+process.stdin.on('data', (c) => { s += c; }).on('end', () => {
+  console.log(JSON.stringify({ type: 'system', session_id: 'fake-' + process.pid }));
+  console.log(JSON.stringify({ type: 'env', base: process.env.ANTHROPIC_BASE_URL ?? null, code: process.env.CLAUDE_CODE_SESSION_ID ?? null,
+    cfg: process.env.CLAUDE_CONFIG_DIR ?? null, run: process.env.AGENT_OS_RUN_ID, cwd: process.cwd() }));
+  console.log('duz metin satiri');
+  if (s.includes('FAIL')) { process.stderr.write('boom'); process.exit(3); }
+  if (s.includes('SLEEP')) { setInterval(() => {}, 1000); return; }
+  console.log(JSON.stringify({ type: 'result', result: 'tamam: ' + s.trim() }));
+});
+`;
+
+const quota = () => [
+  { account: 'claude', five_hour: 10, seven_day: 10, resets_at: null, age_min: 1 },
+  { account: 'claude2', five_hour: 50, seven_day: 10, resets_at: null, age_min: 1 },
+  { account: 'codex', five_hour: 10, seven_day: 10, resets_at: null, age_min: 1 },
+];
+
+async function setup(opts = {}) {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'agent-os-workers-'));
+  const fake = path.join(home, 'fake-worker.mjs');
+  writeFileSync(fake, FAKE);
+  const db = await openDb(':memory:');
+  const env = { ...process.env, ANTHROPIC_BASE_URL: 'http://127.0.0.1:1', CLAUDE_CODE_SESSION_ID: 'parent', CLAUDE_CONFIG_DIR: 'x' };
+  const w = createWorkers({ db, home, readQuota: quota, env, userHome: home,
+    commandFor: () => ({ cmd: process.execPath, args: [fake] }), ...opts });
+  const run = (id) => db.prepare('SELECT * FROM runs WHERE id = ?').get(id);
+  const events = (id) => db.prepare('SELECT event, data FROM events WHERE run_id = ? ORDER BY id').all(id);
+  const until = async (fn, ms = 10000) => {
+    const end = Date.now() + ms;
+    while (!fn()) { if (Date.now() > end) throw new Error('timeout'); await new Promise((r) => setTimeout(r, 25)); }
+  };
+  const done = () => { w.shutdown(); db.close(); rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); };
+  return { home, db, w, run, events, until, done };
+}
+
+const research = (prompt, extra = {}) => ({ prompt, cwd: os.tmpdir(), task: { kind: 'research', ...extra } });
+
+test('workerEnv strips the parent Claude session and gateway, sets claude2 config', () => {
+  const env = workerEnv({ PATH: 'p', ANTHROPIC_BASE_URL: 'u', anthropic_api_key: 'k', CLAUDE_CODE_X: '1', CLAUDECODE: '1', CLAUDE_CONFIG_DIR: 'c' }, 'claude2', 'r1', 'H');
+  assert.deepEqual(env, { PATH: 'p', CLAUDE_CONFIG_DIR: path.join('H', '.claude-hesap2'), AGENT_OS_RUN_ID: 'r1' });
+  assert.equal(workerEnv({ CLAUDE_CONFIG_DIR: 'c' }, 'claude', 'r', 'H').CLAUDE_CONFIG_DIR, undefined);
+});
+
+test('workerCommand builds claude -p and codex exec with stdin prompts', () => {
+  const env = { AGENT_OS_CLAUDE_BIN: 'C', AGENT_OS_CODEX_BIN: 'X' };
+  const c = workerCommand({ target: 'claude2', model: 'sonnet', sandbox: 'read-only', workdir: 'W' }, { env });
+  assert.equal(c.cmd, 'C');
+  assert.deepEqual(c.args, ['-p', '--output-format', 'stream-json', '--verbose', '--model', 'sonnet', '--disallowedTools', 'Edit', 'Write', 'NotebookEdit']);
+  const w = workerCommand({ target: 'claude', model: null, sandbox: 'workspace-write', workdir: 'W' }, { env });
+  assert.ok(w.args.includes('acceptEdits'));
+  const x = workerCommand({ target: 'codex', model: null, sandbox: 'workspace-write', workdir: 'W' }, { env });
+  assert.deepEqual([x.cmd, x.args], ['X', ['exec', '--json', '-s', 'workspace-write', '--skip-git-repo-check', '-C', 'W', '-']]);
+  assert.match(newRunId(), /^hub-\d{14}-[0-9a-f]{6}$/);
+});
+
+test('dispatch runs a worker, streams its lines into events and keeps the summary', async () => {
+  const t = await setup();
+  try {
+    const r = t.w.dispatch(research('Bir sey arastir'));
+    assert.equal(r.decision.target, 'claude');
+    await t.until(() => t.run(r.run_id).status === 'done');
+    const row = t.run(r.run_id);
+    assert.equal(row.summary, 'tamam: Bir sey arastir');
+    assert.equal(row.session_id.startsWith('fake-'), true);
+    assert.equal(row.exit_code, 0);
+    const ev = t.events(r.run_id);
+    assert.deepEqual(ev.map((e) => e.event), ['worker:system', 'worker:env', 'worker:text', 'worker:result']);
+    const env = JSON.parse(ev[1].data);
+    assert.deepEqual([env.base, env.code, env.cfg, env.run], [null, null, null, r.run_id]);
+    assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM route_decisions WHERE run_id = ?').get(r.run_id).n, 1);
+  } finally { t.done(); }
+});
+
+test('bad input is refused and interactive work starts nothing', async () => {
+  const t = await setup();
+  try {
+    assert.throws(() => t.w.dispatch({ prompt: '', cwd: os.tmpdir() }), /prompt/);
+    assert.throws(() => t.w.dispatch({ prompt: 'x', cwd: 'relative' }), /absolute/);
+    assert.throws(() => t.w.dispatch({ prompt: 'x', cwd: path.join(t.home, 'nope') }), /exist/);
+    assert.throws(() => t.w.dispatch({ prompt: 'x', cwd: os.tmpdir(), task: { kind: 'magic' } }), /kind/);
+    const r = t.w.dispatch({ prompt: 'mimariyi tasarla', cwd: os.tmpdir(), task: { kind: 'architecture' } });
+    assert.deepEqual([r.run_id, r.status], [null, 'interactive']);
+    assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM runs').get().n, 0);
+  } finally { t.done(); }
+});
+
+test('risky work waits for approval; approve starts it, reject stops it', async () => {
+  const t = await setup();
+  try {
+    const a = t.w.dispatch(research('eski dosyalari temizle', { destructive: true }));
+    assert.equal(a.status, 'awaiting_approval');
+    assert.equal(t.w.active(), 0);
+    assert.equal(t.db.prepare('SELECT risk FROM approvals WHERE run_id = ?').get(a.run_id).risk, 'destructive');
+    assert.equal(t.w.approve(a.run_id, 'tamam').ok, true);
+    await t.until(() => t.run(a.run_id).status === 'done');
+    const b = t.w.dispatch(research('sonra git push yap'));
+    assert.equal(b.status, 'awaiting_approval');
+    assert.equal(t.w.reject(b.run_id).status, 'stopped');
+    assert.equal(t.db.prepare('SELECT status FROM approvals WHERE run_id = ?').get(b.run_id).status, 'rejected');
+    assert.equal(t.w.approve(b.run_id).ok, false);
+  } finally { t.done(); }
+});
+
+test('at most 2 Claude workers run; the third waits and starts after a stop', async () => {
+  const t = await setup();
+  try {
+    const ids = [1, 2, 3].map((i) => t.w.dispatch(research(`SLEEP ${i}`)).run_id);
+    assert.deepEqual(ids.map((id) => t.run(id).status), ['running', 'running', 'queued']);
+    assert.equal(t.w.stop(ids[0]).status, 'stopping');
+    await t.until(() => t.run(ids[0]).status === 'stopped');
+    await t.until(() => t.run(ids[2]).status === 'running');
+    assert.equal(t.w.stop(ids[0]).ok, false);
+    const q = t.w.dispatch(research('SLEEP 4'));
+    assert.equal(q.status, 'queued');
+    assert.equal(t.w.stop(q.run_id).status, 'stopped');
+  } finally { t.done(); }
+});
+
+test('a failing worker is failed with its stderr; a missing binary fails cleanly', async () => {
+  const t = await setup();
+  try {
+    const r = t.w.dispatch(research('FAIL lutfen'));
+    await t.until(() => t.run(r.run_id).status === 'failed');
+    assert.deepEqual([t.run(r.run_id).exit_code, t.run(r.run_id).summary], [3, 'boom']);
+  } finally { t.done(); }
+  const m = await setup({ commandFor: () => ({ cmd: path.join(os.tmpdir(), 'yok-boyle-bir-sey.exe'), args: [] }) });
+  try {
+    const r = m.w.dispatch(research('x'));
+    await m.until(() => m.run(r.run_id).status === 'failed');
+    assert.match(m.run(r.run_id).summary, /ENOENT/);
+  } finally { m.done(); }
+});
+
+test('writing work runs in a fresh worktree on its own branch', async () => {
+  const t = await setup();
+  const repo = mkdtempSync(path.join(os.tmpdir(), 'agent-os-repo-'));
+  try {
+    const g = (...a) => execFileSync('git', ['-C', repo, ...a], { stdio: 'ignore' });
+    g('init', '-q');
+    g('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init');
+    const r = t.w.dispatch({ prompt: 'kodu duzelt', cwd: repo, task: { kind: 'code_scoped', writes: 'cwd', files_estimate: 2 } });
+    assert.equal(r.decision.target, 'codex');
+    await t.until(() => t.run(r.run_id).status === 'done');
+    const row = t.run(r.run_id);
+    assert.equal(row.branch, `agent-os/run-${r.run_id}`);
+    const wt = path.join(t.home, 'worktrees', r.run_id);
+    assert.ok(existsSync(wt));
+    const env = JSON.parse(t.events(r.run_id)[1].data);
+    assert.equal(path.resolve(env.cwd).toLowerCase(), path.resolve(wt).toLowerCase());
+    const plain = await t.w.dispatch({ prompt: 'yaz', cwd: t.home, task: { kind: 'code_scoped', writes: 'cwd' } });
+    await t.until(() => t.run(plain.run_id).status === 'failed');
+    assert.match(t.run(plain.run_id).summary, /git deposu/);
+    execFileSync('git', ['-C', repo, 'worktree', 'remove', '--force', wt], { stdio: 'ignore' });
+  } finally { t.done(); rmSync(repo, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
+});
+
+test('recover marks runs of a dead hub as failed and starts queued ones', async () => {
+  const t = await setup();
+  try {
+    t.db.prepare(`INSERT INTO runs (id, source, target, account, status, cwd, prompt, sandbox, created_at)
+      VALUES ('old', 'hub', 'claude', 'claude', 'running', ?, 'x', 'read-only', '2026-11-28T10:00:00Z'),
+             ('wait', 'hub', 'claude', 'claude', 'queued', ?, 'bekleyen', 'read-only', '2026-11-28T10:00:01Z')`).run(os.tmpdir(), os.tmpdir());
+    assert.equal(t.w.recover(), 1);
+    assert.equal(t.run('old').status, 'failed');
+    await t.until(() => t.run('wait').status === 'done');
+  } finally { t.done(); }
+});

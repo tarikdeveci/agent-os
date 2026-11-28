@@ -8,6 +8,7 @@ import { agentOsHome } from '../scripts/hooks/state.mjs';
 import { createHub, hubPort, sendJson, readJson, ensureToken, HOST } from './server.mjs';
 import { route, normalizeTask, recordDecision } from './router.mjs';
 import { readAllQuota } from '../scripts/quota.mjs';
+import { createWorkers } from './workers.mjs';
 import { openDb, getMeta, setMeta } from './db.mjs';
 import { ingestSpool } from './ingest.mjs';
 import { collectTranscripts } from './collector.mjs';
@@ -49,8 +50,50 @@ export async function runningHub(home = agentOsHome()) {
   return h && h.pid === info.pid ? info : null;
 }
 
-export function baseRoutes(db, { readQuota = readAllQuota } = {}) {
+const RUN_ACTION = /^\/runs\/([A-Za-z0-9_:-]{1,120})\/(approve|reject|stop)$/;
+
+function workerRoutes(db, workers, onShutdown) {
   return [
+    {
+      method: 'POST',
+      path: '/dispatch',
+      handler: async (req, res) => {
+        const body = await readJson(req);
+        let out;
+        try { out = workers.dispatch(body); } catch (err) {
+          if (err instanceof TypeError) return sendJson(res, 400, { error: err.message });
+          throw err;
+        }
+        sendJson(res, 200, out);
+      },
+    },
+    {
+      method: 'GET',
+      path: '/approvals',
+      handler: (req, res) => sendJson(res, 200, db.prepare(`SELECT a.id, a.run_id, a.risk, a.created_at, r.task, r.target, r.project, r.reason
+        FROM approvals a JOIN runs r ON r.id = a.run_id WHERE a.status = 'pending' ORDER BY a.id`).all()),
+    },
+    {
+      method: 'POST',
+      path: RUN_ACTION,
+      handler: async (req, res, m) => {
+        const body = req.headers['content-type'] ? await readJson(req) : null;
+        const note = typeof body?.note === 'string' ? body.note : null;
+        const out = m[2] === 'stop' ? workers.stop(m[1]) : workers[m[2]](m[1], note);
+        sendJson(res, out.ok ? 200 : out.error === 'run not found' ? 404 : 409, out);
+      },
+    },
+    {
+      method: 'POST',
+      path: '/shutdown',
+      handler: (req, res) => { sendJson(res, 200, { ok: true }); if (onShutdown) setImmediate(onShutdown); },
+    },
+  ];
+}
+
+export function baseRoutes(db, { readQuota = readAllQuota, workers = null, onShutdown = null } = {}) {
+  return [
+    ...(workers ? workerRoutes(db, workers, onShutdown) : []),
     {
       method: 'POST',
       path: '/route',
@@ -109,11 +152,22 @@ export async function runForeground({ home = agentOsHome(), port = hubPort() } =
 `);
     } finally { slowBusy = false; }
   };
+  const workers = createWorkers({ db, home });
+  workers.recover();
   tick();
   slow();
   const timer = setInterval(tick, INGEST_MS);
   const slowTimer = setInterval(slow, SLOW_MS);
-  const hub = createHub({ home, port, routes: baseRoutes(db) });
+  let closing = false;
+  const shutdown = () => {
+    if (closing) return;
+    closing = true;
+    clearInterval(timer);
+    clearInterval(slowTimer);
+    workers.shutdown();
+    hub.close().finally(() => { db.close(); process.exit(0); });
+  };
+  const hub = createHub({ home, port, routes: baseRoutes(db, { workers, onShutdown: shutdown }) });
   const bound = await hub.listen();
   const file = pidPath(home);
   fs.writeFileSync(file, JSON.stringify({ pid: process.pid, port: bound, started_at: new Date().toISOString() }));
@@ -122,7 +176,7 @@ export async function runForeground({ home = agentOsHome(), port = hubPort() } =
   };
   process.on('exit', cleanup);
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) {
-    process.on(sig, () => { clearInterval(timer); clearInterval(slowTimer); hub.close().finally(() => { db.close(); process.exit(0); }); });
+    process.on(sig, shutdown);
   }
   return { hub, db, port: bound };
 }
@@ -176,8 +230,15 @@ async function stop(home) {
     console.log('hub zaten calismiyor');
     return 0;
   }
-  try { process.kill(info.pid); } catch { /* already gone */ }
+  // Ask first so the hub can stop its workers; on Windows process.kill is a hard kill.
+  try {
+    await fetch(`http://${HOST}:${info.port}/shutdown`, { method: 'POST', headers: { authorization: `Bearer ${ensureToken(home)}` }, signal: AbortSignal.timeout(2000) });
+  } catch { /* fall back to kill */ }
   for (let i = 0; i < 30 && alive(info.pid); i++) await new Promise((r) => setTimeout(r, 100));
+  if (alive(info.pid)) {
+    try { process.kill(info.pid); } catch { /* already gone */ }
+    for (let i = 0; i < 30 && alive(info.pid); i++) await new Promise((r) => setTimeout(r, 100));
+  }
   try { fs.unlinkSync(pidPath(home)); } catch { /* removed by the hub */ }
   console.log(`hub durduruldu (pid ${info.pid})`);
   return 0;

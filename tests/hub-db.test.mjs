@@ -33,6 +33,21 @@ test('reopening keeps data and does not reset the version', async () => {
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
+test('a v1 database is upgraded to v2 with worker columns', async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'agent-os-db-'));
+  try {
+    const db = await openDb(dbPath(home));
+    for (const c of ['cwd', 'prompt', 'sandbox', 'pid', 'exit_code', 'created_at']) db.exec(`ALTER TABLE runs DROP COLUMN ${c}`);
+    setMeta(db, 'schema_version', 1);
+    db.close();
+    const again = await openDb(dbPath(home));
+    const cols = again.prepare('PRAGMA table_info(runs)').all().map((r) => r.name);
+    assert.ok(['cwd', 'prompt', 'pid', 'created_at'].every((c) => cols.includes(c)));
+    assert.equal(Number(getMeta(again, 'schema_version')), 2);
+    again.close();
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
 test('a newer schema version on disk is refused', async () => {
   const home = tmp();
   try {

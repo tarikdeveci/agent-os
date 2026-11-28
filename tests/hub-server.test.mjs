@@ -110,6 +110,40 @@ test('POST /route decides, records and validates', () => withHub(async ({ port, 
   assert.equal((await post(port, '/route', { task: { kind: 'review', text: 'x'.repeat(70000) } }, { token })).status, 413);
 }));
 
+test('worker endpoints: dispatch, approvals, run actions, shutdown', async () => {
+  const home = tmp();
+  const db = await openDb(':memory:');
+  const calls = [];
+  let down = 0;
+  const workers = {
+    dispatch: (b) => { if (!b?.prompt) throw new TypeError('dispatch: prompt'); calls.push(['dispatch', b.prompt]); return { run_id: 'r1', status: 'queued' }; },
+    approve: (id, note) => { calls.push(['approve', id, note]); return { ok: true, status: 'queued' }; },
+    reject: (id) => ({ ok: false, error: id === 'gone' ? 'run not found' : 'run is done' }),
+    stop: (id) => { calls.push(['stop', id]); return { ok: true, status: 'stopping' }; },
+  };
+  const hub = createHub({ home, port: 0, routes: baseRoutes(db, { workers, onShutdown: () => { down++; } }) });
+  const port = await hub.listen();
+  const token = ensureToken(home);
+  try {
+    assert.equal((await post(port, '/dispatch', { prompt: 'x' })).status, 401);
+    assert.deepEqual((await post(port, '/dispatch', { prompt: 'x' }, { token })).body, { run_id: 'r1', status: 'queued' });
+    assert.equal((await post(port, '/dispatch', {}, { token })).status, 400);
+    db.prepare("INSERT INTO runs (id, source, status, task) VALUES ('r2', 'hub', 'awaiting_approval', 'sil')").run();
+    db.prepare("INSERT INTO approvals (run_id, risk, status, created_at) VALUES ('r2', 'destructive', 'pending', '2026-11-28T10:00:00Z')").run();
+    const ap = await request(port, '/approvals', { token });
+    assert.deepEqual([ap.body.length, ap.body[0].run_id, ap.body[0].task], [1, 'r2', 'sil']);
+    assert.equal((await post(port, '/runs/r2/approve', { note: 'olur' }, { token })).status, 200);
+    assert.equal((await post(port, '/runs/r2/reject', {}, { token })).status, 409);
+    assert.equal((await post(port, '/runs/gone/reject', {}, { token })).status, 404);
+    assert.equal((await post(port, '/runs/r2/stop', {}, { token })).status, 200);
+    assert.equal((await post(port, '/runs/a%2Fb/stop', {}, { token })).status, 404);
+    assert.deepEqual(calls.slice(1), [['approve', 'r2', 'olur'], ['stop', 'r2']]);
+    assert.equal((await post(port, '/shutdown', {}, { token })).status, 200);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(down, 1);
+  } finally { await hub.close(); db.close(); rmSync(home, { recursive: true, force: true }); }
+});
+
 test('cli start, status and stop manage a detached hub', () => {
   const home = tmp();
   const env = { ...process.env, AGENT_OS_HOME: home, AGENT_OS_TARGET_HOME: home, AGENT_OS_HUB_PORT: String(17000 + (process.pid % 2000)) };

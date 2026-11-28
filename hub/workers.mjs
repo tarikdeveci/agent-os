@@ -1,0 +1,239 @@
+// Background workers started by the hub: route, approval gate, queue, stop.
+// Claude workers: claude.exe -p --output-format stream-json (claude2 via CLAUDE_CONFIG_DIR).
+// Codex workers: codex exec --json -s <sandbox>. The prompt always goes through stdin.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline';
+import { randomBytes } from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { route, normalizeTask, recordDecision } from './router.mjs';
+import { addWorktree } from './worktree.mjs';
+import { readAllQuota } from '../scripts/quota.mjs';
+
+const MAX_PROMPT = 20000;
+const EVENT_CHARS = 4000;
+const SUMMARY_CHARS = 500;
+const STDERR_KEEP = 2000;
+export const LIMITS = { claude: 2, codex: 2 };
+const FINAL = ['done', 'failed', 'stopped'];
+
+const poolOf = (target) => (target === 'codex' ? 'codex' : 'claude');
+const clip = (s, n) => (typeof s === 'string' ? s.slice(0, n) : s ?? null);
+const iso = () => new Date().toISOString();
+const bad = (msg) => { throw new TypeError(`dispatch: ${msg}`); };
+
+export function newRunId(now = Date.now()) {
+  const stamp = new Date(now).toISOString().replace(/[-:T]/g, '').slice(0, 14);
+  return `hub-${stamp}-${randomBytes(3).toString('hex')}`;
+}
+
+// The hub may inherit a Claude session's env (desktop app, gateway URL, child
+// session ids). None of it belongs in a worker: it must use the account's own login.
+export function workerEnv(base, target, runId, home = os.homedir()) {
+  const env = {};
+  for (const [k, v] of Object.entries(base)) {
+    if (!/^(ANTHROPIC_|CLAUDE_)|^CLAUDECODE$/i.test(k)) env[k] = v;
+  }
+  if (target === 'claude2') env.CLAUDE_CONFIG_DIR = path.join(home, '.claude-hesap2');
+  env.AGENT_OS_RUN_ID = runId;
+  return env;
+}
+
+export function claudeBin(env = process.env, home = os.homedir()) {
+  if (env.AGENT_OS_CLAUDE_BIN) return env.AGENT_OS_CLAUDE_BIN;
+  const p = path.join(home, '.local', 'bin', process.platform === 'win32' ? 'claude.exe' : 'claude');
+  return fs.existsSync(p) ? p : 'claude';
+}
+
+// The Store build of the Codex app keeps codex.exe in a hashed folder that changes on update.
+export function codexBin(env = process.env) {
+  if (env.AGENT_OS_CODEX_BIN) return env.AGENT_OS_CODEX_BIN;
+  const base = path.join(env.LOCALAPPDATA || '', 'OpenAI', 'Codex', 'bin');
+  try {
+    const found = fs.readdirSync(base).map((d) => path.join(base, d, 'codex.exe')).filter((p) => fs.existsSync(p))
+      .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+    if (found[0]) return found[0];
+  } catch { /* no app install */ }
+  return 'codex';
+}
+
+export function workerCommand(run, { env = process.env, home = os.homedir() } = {}) {
+  if (run.target === 'codex') {
+    const args = ['exec', '--json', '-s', run.sandbox || 'read-only', '--skip-git-repo-check', '-C', run.workdir];
+    if (run.model) args.push('-m', run.model);
+    return { cmd: codexBin(env), args: [...args, '-'] };
+  }
+  const args = ['-p', '--output-format', 'stream-json', '--verbose'];
+  if (run.model) args.push('--model', run.model);
+  if (run.sandbox === 'workspace-write') args.push('--permission-mode', 'acceptEdits');
+  else args.push('--disallowedTools', 'Edit', 'Write', 'NotebookEdit');
+  return { cmd: claudeBin(env, home), args };
+}
+
+function killTree(pid) {
+  if (!pid) return;
+  if (process.platform === 'win32') spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)], { windowsHide: true, stdio: 'ignore' });
+  else { try { process.kill(pid, 'SIGTERM'); } catch { /* gone */ } }
+}
+
+const sessionOf = (o) => (o && (typeof o.session_id === 'string' ? o.session_id : typeof o.thread_id === 'string' ? o.thread_id : null));
+
+function summaryOf(o) {
+  if (!o) return null;
+  if (o.type === 'result' && typeof o.result === 'string') return o.result;
+  if (o.type === 'item.completed' && o.item?.type === 'agent_message' && typeof o.item.text === 'string') return o.item.text;
+  return null;
+}
+
+export function createWorkers({ db, home, readQuota = readAllQuota, commandFor = workerCommand, limits = LIMITS, env = process.env, userHome = os.homedir() }) {
+  const procs = new Map();
+  const st = {
+    insertRun: db.prepare(`INSERT INTO runs (id, source, account, target, model, method, status, reason, project, task, cwd, prompt, sandbox, created_at)
+      VALUES (?, 'hub', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    insertApproval: db.prepare("INSERT INTO approvals (run_id, risk, status, created_at) VALUES (?, ?, 'pending', ?)"),
+    decide: db.prepare("UPDATE approvals SET status = ?, note = ?, decided_at = ? WHERE run_id = ? AND status = 'pending'"),
+    get: db.prepare('SELECT * FROM runs WHERE id = ?'),
+    queued: db.prepare("SELECT * FROM runs WHERE source = 'hub' AND status = 'queued' ORDER BY created_at, id"),
+    setStatus: db.prepare('UPDATE runs SET status = ? WHERE id = ?'),
+    running: db.prepare("UPDATE runs SET status = 'running', pid = ?, branch = ?, started_at = ? WHERE id = ?"),
+    session: db.prepare('UPDATE runs SET session_id = ? WHERE id = ? AND session_id IS NULL'),
+    end: db.prepare('UPDATE runs SET status = ?, exit_code = ?, summary = ?, ended_at = ? WHERE id = ?'),
+    event: db.prepare('INSERT INTO events (ts, account, event, session_id, run_id, data) VALUES (?, ?, ?, ?, ?, ?)'),
+  };
+  const tx = (fn) => { db.exec('BEGIN'); try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } };
+
+  function dispatch(input = {}) {
+    if (!input || typeof input !== 'object') bad('body must be an object');
+    const { prompt, cwd } = input;
+    if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > MAX_PROMPT) bad(`prompt must be 1 to ${MAX_PROMPT} chars`);
+    if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) bad('cwd must be an absolute path');
+    try { if (!fs.statSync(cwd).isDirectory()) bad('cwd is not a directory'); } catch (e) { if (e instanceof TypeError) throw e; bad('cwd does not exist'); }
+    const raw = input.task ?? {};
+    const task = normalizeTask({ ...raw, text: clip(raw.text ?? prompt, 2000) });
+    let quota = [];
+    try { quota = readQuota(); } catch { /* router treats it as unknown */ }
+    const decision = route(task, { quota });
+    if (decision.target === 'interactive') {
+      return { run_id: null, status: 'interactive', decision, decision_id: recordDecision(db, task, decision) };
+    }
+    const runId = newRunId();
+    const status = decision.approval ? 'awaiting_approval' : 'queued';
+    const sandbox = decision.sandbox || (task.writes === 'none' ? 'read-only' : 'workspace-write');
+    tx(() => {
+      st.insertRun.run(runId, decision.target, decision.target, decision.model, decision.method, status, decision.reason,
+        path.basename(cwd), clip(prompt.replace(/\s+/g, ' ').trim(), 200), cwd, prompt, sandbox, iso());
+      if (decision.approval) st.insertApproval.run(runId, decision.risk.join(','), iso());
+      recordDecision(db, task, decision, runId);
+    });
+    if (!decision.approval) pump();
+    return { run_id: runId, status: st.get.get(runId).status, decision };
+  }
+
+  function pump() {
+    for (const run of st.queued.all()) {
+      // A nested pump (a start that failed at once) may have taken this run already.
+      if (procs.has(run.id) || st.get.get(run.id).status !== 'queued') continue;
+      const pool = poolOf(run.target);
+      let busy = 0;
+      for (const p of procs.values()) if (p.pool === pool) busy++;
+      if (busy < (limits[pool] ?? 0)) start(run);
+    }
+  }
+
+  function start(run) {
+    const entry = { pool: poolOf(run.target), stopped: false, done: false, summary: null, stderr: '', error: null, child: null };
+    procs.set(run.id, entry);
+    try {
+      let workdir = run.cwd;
+      let branch = null;
+      if (run.sandbox === 'workspace-write') ({ path: workdir, branch } = addWorktree(run.cwd, run.id, home));
+      const { cmd, args } = commandFor({ ...run, workdir }, { env, home: userHome });
+      const child = spawn(cmd, args, { cwd: workdir, env: workerEnv(env, run.target, run.id, userHome), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      entry.child = child;
+      st.running.run(child.pid ?? null, branch, iso(), run.id);
+      child.on('error', (err) => { entry.error = err.message; finish(run, entry, null); });
+      child.on('close', (code) => finish(run, entry, code));
+      child.stdin.on('error', () => { /* worker exited before reading */ });
+      child.stdin.end(run.prompt);
+      readline.createInterface({ input: child.stdout }).on('line', (line) => onLine(run, entry, line));
+      child.stderr.on('data', (c) => { entry.stderr = (entry.stderr + c).slice(-STDERR_KEEP); });
+    } catch (err) {
+      entry.error = err.message;
+      finish(run, entry, null);
+    }
+  }
+
+  function onLine(run, entry, line) {
+    if (entry.done || !line.trim()) return;
+    let obj = null;
+    try { obj = JSON.parse(line); } catch { /* plain text line */ }
+    const type = obj && typeof obj.type === 'string' ? obj.type : 'text';
+    const sid = sessionOf(obj);
+    st.event.run(iso(), run.account, `worker:${type}`.slice(0, 60), sid, run.id, clip(line, EVENT_CHARS));
+    if (sid) st.session.run(sid, run.id);
+    const s = summaryOf(obj);
+    if (s) entry.summary = s;
+  }
+
+  function finish(run, entry, code) {
+    if (entry.done) return;
+    entry.done = true;
+    procs.delete(run.id);
+    const status = entry.stopped ? 'stopped' : code === 0 ? 'done' : 'failed';
+    let summary = entry.summary;
+    if (status === 'failed' && !summary) summary = entry.error || entry.stderr.trim() || `cikis kodu ${code}`;
+    if (status === 'stopped' && !summary) summary = 'kullanici durdurdu';
+    st.end.run(status, code ?? null, clip(summary, SUMMARY_CHARS), iso(), run.id);
+    pump();
+  }
+
+  function decide(runId, approved, note = null) {
+    const run = st.get.get(runId);
+    if (!run || run.source !== 'hub') return { ok: false, error: 'run not found' };
+    if (run.status !== 'awaiting_approval') return { ok: false, error: `run is ${run.status}` };
+    tx(() => {
+      st.decide.run(approved ? 'approved' : 'rejected', clip(note, 500), iso(), runId);
+      if (approved) st.setStatus.run('queued', runId);
+      else st.end.run('stopped', null, 'onay reddedildi', iso(), runId);
+    });
+    if (approved) pump();
+    return { ok: true, status: st.get.get(runId).status };
+  }
+
+  function stop(runId) {
+    const run = st.get.get(runId);
+    if (!run || run.source !== 'hub') return { ok: false, error: 'run not found' };
+    if (FINAL.includes(run.status)) return { ok: false, error: `run is ${run.status}` };
+    const entry = procs.get(runId);
+    if (entry && entry.child) {
+      entry.stopped = true;
+      killTree(entry.child.pid);
+      return { ok: true, status: 'stopping' };
+    }
+    tx(() => {
+      st.decide.run('rejected', 'durduruldu', iso(), runId);
+      st.end.run('stopped', null, 'kullanici durdurdu', iso(), runId);
+    });
+    return { ok: true, status: 'stopped' };
+  }
+
+  // A previous hub process cannot be followed any more: its children are not ours.
+  function recover() {
+    const n = db.prepare(`UPDATE runs SET status = 'failed', ended_at = ?, summary = 'hub yeniden basladi, surec takip edilemedi'
+      WHERE source = 'hub' AND status = 'running'`).run(iso()).changes;
+    pump();
+    return n;
+  }
+
+  function shutdown() {
+    for (const [id, entry] of procs) {
+      entry.done = true;
+      if (entry.child) killTree(entry.child.pid);
+      st.end.run('stopped', null, 'hub durdu', iso(), id);
+    }
+    procs.clear();
+  }
+
+  return { dispatch, approve: (id, note) => decide(id, true, note), reject: (id, note) => decide(id, false, note), stop, pump, recover, shutdown, active: () => procs.size };
+}

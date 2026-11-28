@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { agentOsHome } from '../scripts/hooks/state.mjs';
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 const SCHEMA = new URL('./schema.sql', import.meta.url);
 
 // node:sqlite is experimental in Node 22; keep its one-time warning off stderr.
@@ -50,6 +50,19 @@ function migrate(db) {
   if (current > SCHEMA_VERSION) {
     throw new Error(`hub.db schema ${current} is newer than this code (${SCHEMA_VERSION})`);
   }
-  // Future versions: run ALTER steps for each version above `current` here.
-  if (current < SCHEMA_VERSION) setMeta(db, 'schema_version', SCHEMA_VERSION);
+  if (current === SCHEMA_VERSION) return;
+  db.exec('BEGIN');
+  try {
+    for (let v = current + 1; v <= SCHEMA_VERSION; v++) {
+      for (const sql of STEPS[v] || []) db.exec(sql);
+    }
+    setMeta(db, 'schema_version', SCHEMA_VERSION);
+    db.exec('COMMIT');
+  } catch (err) { db.exec('ROLLBACK'); throw err; }
 }
+
+// schema.sql stays the v1 baseline; each later version adds ALTER steps here.
+const STEPS = {
+  2: ['cwd TEXT', 'prompt TEXT', 'sandbox TEXT', 'pid INTEGER', 'exit_code INTEGER', 'created_at TEXT']
+    .map((c) => `ALTER TABLE runs ADD COLUMN ${c}`),
+};
