@@ -3,6 +3,7 @@
   "full_pct": 85,
   "stale_min": 30,
   "max_claude_subagents": 2,
+  "cost_weights": { "opus": 5, "sonnet": 1, "haiku": 0.3, "codex": 1, "interactive": 1 },
   "rules": [
     {
       "id": "browser",
