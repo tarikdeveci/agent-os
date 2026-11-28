@@ -24,6 +24,38 @@ const clip = (s, n) => (typeof s === 'string' ? s.slice(0, n) : s ?? null);
 const iso = () => new Date().toISOString();
 const bad = (msg) => { throw new TypeError(`dispatch: ${msg}`); };
 
+// A Claude worker reports its account's limits on stdout. Writing them in the
+// statusline's format keeps the router from sending the next job to a full account.
+export function quotaFromRateLimit(obj, now = Date.now()) {
+  const info = obj && obj.type === 'rate_limit_event' ? obj.rate_limit_info : null;
+  if (!info || typeof info !== 'object') return null;
+  const wins = info.unifiedWindows && typeof info.unifiedWindows === 'object' ? { ...info.unifiedWindows } : {};
+  // Older lines carry only the window that triggered the event.
+  if (info.rateLimitType && !wins[info.rateLimitType]) wins[info.rateLimitType] = info;
+  const out = { five_hour: null, seven_day: null, ts: now };
+  for (const k of ['five_hour', 'seven_day']) {
+    const v = wins[k];
+    if (!v || typeof v !== 'object') continue;
+    let pct = Number.isFinite(Number(v.utilization)) ? Math.round(Number(v.utilization) * 100) : null;
+    if (v.status === 'rejected') pct = 100;
+    if (pct === null) continue;
+    out[k] = { used_percentage: pct, resets_at: Number.isFinite(Number(v.resetsAt)) ? Number(v.resetsAt) : null };
+  }
+  return out.five_hour || out.seven_day ? out : null;
+}
+
+export function writeWorkerQuota(home, account, q) {
+  if (!home || !['claude', 'claude2'].includes(account) || !q) return;
+  try {
+    const dir = path.join(home, 'quota');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `${account}.json`);
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(q));
+    fs.renameSync(tmp, file);
+  } catch { /* quota is a hint; never fail the run over it */ }
+}
+
 export function newRunId(now = Date.now()) {
   const stamp = new Date(now).toISOString().replace(/[-:T]/g, '').slice(0, 14);
   return `hub-${stamp}-${randomBytes(3).toString('hex')}`;
@@ -224,6 +256,7 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
     const sid = sessionOf(obj);
     st.event.run(iso(), run.account, `worker:${type}`.slice(0, 60), sid, run.id, clip(line, EVENT_CHARS));
     if (sid) st.session.run(sid, run.id);
+    if (type === 'rate_limit_event') writeWorkerQuota(home, run.target, quotaFromRateLimit(obj));
     const s = summaryOf(obj);
     if (s) entry.summary = s;
   }

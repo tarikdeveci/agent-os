@@ -118,6 +118,10 @@ test('knownFolders lists recent run folders, then git repos under the root', asy
     db.prepare("INSERT INTO runs (id, source, status, cwd, created_at) VALUES ('h1', 'hub', 'done', ?, '2026-11-28')").run(os.tmpdir());
     db.prepare("INSERT INTO runs (id, source, status, cwd, created_at) VALUES ('h2', 'hub', 'done', 'Z:\\\\yok', '2026-11-29')").run();
     assert.deepEqual(knownFolders(db, root), [os.tmpdir(), path.join(root, 'a'), path.join(root, 'b', 'inner')]);
+    // The same folder written with forward slashes is not listed twice.
+    db.prepare("INSERT INTO runs (id, source, status, cwd, created_at) VALUES ('h3', 'hub', 'done', ?, '2026-11-30')").run(path.join(root, 'a').replace(/\\/g, '/'));
+    assert.equal(knownFolders(db, root).filter((p) => p === path.join(root, 'a')).length, 1);
+    assert.equal(knownFolders(db, root).length, 3);
     db.close();
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

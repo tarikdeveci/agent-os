@@ -117,3 +117,14 @@ test('recordDecision writes route_decisions', async () => {
     assert.deepEqual([row.run_id, row.target, row.rule_id, JSON.parse(row.input).kind], ['run-1', 'codex', 'review', 'review']);
   } finally { db.close(); }
 });
+
+test('a window at 100% stays full until it resets, even with old numbers', () => {
+  const later = Math.round(Date.now() / 1000) + 3600;
+  const weekFull = { account: 'claude', five_hour: null, seven_day: 100, resets_at: null, seven_resets_at: later, age_min: 600 };
+  assert.equal(pickAccount([weekFull, q('claude2', 60)]).account, 'claude2');
+  // Fresh numbers at 100% weekly are full without a reset time too.
+  assert.equal(pickAccount([{ ...q('claude', 5), seven_day: 100 }, q('claude2', 60)]).account, 'claude2');
+  // Once the reset time passes the old numbers are just stale again.
+  assert.equal(pickAccount([{ ...weekFull, seven_resets_at: 1 }, q('claude2', null, null)]).account, 'claude');
+  assert.equal(pickAccount([weekFull, { ...weekFull, account: 'claude2' }]).account, null);
+});

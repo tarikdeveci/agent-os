@@ -96,10 +96,16 @@ export async function runDetail(db, id, home = null) {
  * two levels under the projects root (AGENT_OS_PROJECTS_ROOT, default ~/Desktop/uygulamalar).
  */
 export function knownFolders(db, root = process.env.AGENT_OS_PROJECTS_ROOT || path.join(os.homedir(), 'Desktop', 'uygulamalar')) {
-  const out = new Set();
+  // One entry per folder: runs may store C:\x and C:/x, or differ only in case on Windows.
+  const out = new Map();
+  const add = (p) => {
+    const full = path.resolve(p);
+    const key = process.platform === 'win32' ? full.toLowerCase() : full;
+    if (!out.has(key)) out.set(key, full);
+  };
   const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
   for (const r of db.prepare("SELECT cwd FROM runs WHERE source = 'hub' AND cwd IS NOT NULL GROUP BY cwd ORDER BY MAX(created_at) DESC LIMIT 20").all()) {
-    if (isDir(r.cwd)) out.add(r.cwd);
+    if (isDir(r.cwd)) add(r.cwd);
   }
   const subdirs = (p) => {
     try {
@@ -108,10 +114,10 @@ export function knownFolders(db, root = process.env.AGENT_OS_PROJECTS_ROOT || pa
     } catch { return []; }
   };
   for (const a of subdirs(root)) {
-    if (fs.existsSync(path.join(a, '.git'))) out.add(a);
-    else for (const b of subdirs(a)) if (fs.existsSync(path.join(b, '.git'))) out.add(b);
+    if (fs.existsSync(path.join(a, '.git'))) add(a);
+    else for (const b of subdirs(a)) if (fs.existsSync(path.join(b, '.git'))) add(b);
   }
-  return [...out].slice(0, 100);
+  return [...out.values()].slice(0, 100);
 }
 
 export function pendingApprovals(db) {

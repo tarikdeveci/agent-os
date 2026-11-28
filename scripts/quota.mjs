@@ -7,7 +7,7 @@ import { agentOsHome } from './hooks/state.mjs';
 
 const MAX_ROLLOUTS_TRIED = 20;
 
-const empty = (account) => ({ account, five_hour: null, seven_day: null, resets_at: null, age_min: null });
+const empty = (account) => ({ account, five_hour: null, seven_day: null, resets_at: null, seven_resets_at: null, age_min: null });
 const num = (v) => (Number.isFinite(Number(v)) && v !== null && v !== '' ? Number(v) : null);
 // Accept unix seconds or milliseconds; return seconds.
 const toSeconds = (v) => { const n = num(v); return n === null ? null : (n > 1e12 ? Math.round(n / 1000) : n); };
@@ -20,6 +20,7 @@ export function readClaudeQuota(account, now = Date.now()) {
     row.five_hour = num(q.five_hour && q.five_hour.used_percentage);
     row.seven_day = num(q.seven_day && q.seven_day.used_percentage);
     row.resets_at = toSeconds(q.five_hour && q.five_hour.resets_at);
+    row.seven_resets_at = toSeconds(q.seven_day && q.seven_day.resets_at);
     row.age_min = ageMin(Number(q.ts), now);
   } catch { /* missing or corrupt: unknown */ }
   return row;

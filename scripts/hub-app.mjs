@@ -10,6 +10,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ROOT } from './lib.mjs';
 import { agentOsHome } from './hooks/state.mjs';
+import { runningHub } from '../hub/cli.mjs';
 
 export const LNK = 'agent-os.lnk';
 const REL = { edge: ['Microsoft', 'Edge', 'Application', 'msedge.exe'], chrome: ['Google', 'Chrome', 'Application', 'chrome.exe'] };
@@ -99,8 +100,12 @@ async function main() {
   const browser = findBrowser();
   if (!browser) throw new Error('msedge.exe ya da chrome.exe bulunamadı');
   const home = agentOsHome();
-  const port = hubPortOf();
-  await ensureHub(port);
+  // A running hub knows its own port (hub.pid); the env/default port is only for starting one.
+  let port = (await runningHub(home))?.port;
+  if (!port) {
+    await ensureHub(hubPortOf());
+    port = (await runningHub(home))?.port ?? hubPortOf();
+  }
   let token;
   try { token = fs.readFileSync(path.join(home, 'hub.token'), 'utf8').trim(); } catch { throw new Error(`token okunamadı (${path.join(home, 'hub.token')})`); }
   const child = spawn(browser, appArgs(appUrl(port, token), path.join(home, 'app-profile')), { detached: true, stdio: 'ignore' });

@@ -5,7 +5,8 @@ import { execFileSync, spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { openDb } from '../hub/db.mjs';
-import { createWorkers, workerEnv, workerCommand, newRunId } from '../hub/workers.mjs';
+import { createWorkers, workerEnv, workerCommand, newRunId, quotaFromRateLimit } from '../hub/workers.mjs';
+import { readFileSync } from 'node:fs';
 
 // Fake worker: echoes its env, then succeeds, fails or hangs depending on the prompt.
 const FAKE = `let s = '';
@@ -14,6 +15,8 @@ process.stdin.on('data', (c) => { s += c; }).on('end', () => {
   console.log(JSON.stringify({ type: 'env', base: process.env.ANTHROPIC_BASE_URL ?? null, code: process.env.CLAUDE_CODE_SESSION_ID ?? null,
     cfg: process.env.CLAUDE_CONFIG_DIR ?? null, run: process.env.AGENT_OS_RUN_ID, cwd: process.cwd() }));
   console.log('duz metin satiri');
+  if (s.includes('LIMIT')) console.log(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'seven_day', resetsAt: 1796047200,
+    unifiedWindows: { five_hour: { utilization: 0.29, resetsAt: 1795899600, status: 'allowed' }, seven_day: { utilization: 1, resetsAt: 1796047200, status: 'rejected' } } } }));
   if (s.includes('FAIL')) { process.stderr.write('boom'); process.exit(3); }
   if (s.includes('SLEEP')) { setInterval(() => {}, 1000); return; }
   console.log(JSON.stringify({ type: 'result', result: 'tamam: ' + s.trim() }));
@@ -191,4 +194,26 @@ test('recover kills a worker a crashed hub left alive, but only a claude/codex p
     assert.match(t.run('left').summary, /kalan surec durduruldu/);
     assert.match(t.run('other').summary, /takip edilemedi/, 'a pid that is not a worker is left alone');
   } finally { t.done(); try { orphan.kill(); } catch { /* gone */ } }
+});
+
+test('quotaFromRateLimit reads both windows; rejected means 100%', () => {
+  const q = quotaFromRateLimit({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed_warning', rateLimitType: 'seven_day', resetsAt: 9,
+    unifiedWindows: { five_hour: { utilization: 0.29, resetsAt: 5, status: 'allowed' }, seven_day: { utilization: 0.8, resetsAt: 9, status: 'rejected' } } } }, 42);
+  assert.deepEqual(q, { five_hour: { used_percentage: 29, resets_at: 5 }, seven_day: { used_percentage: 100, resets_at: 9 }, ts: 42 });
+  const old = quotaFromRateLimit({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: 7 } }, 1);
+  assert.deepEqual(old, { five_hour: { used_percentage: 100, resets_at: 7 }, seven_day: null, ts: 1 });
+  assert.equal(quotaFromRateLimit({ type: 'result' }), null);
+  assert.equal(quotaFromRateLimit({ type: 'rate_limit_event', rate_limit_info: {} }), null);
+});
+
+test('a worker rate_limit_event writes its account quota file for the router', async () => {
+  const s = await setup();
+  try {
+    const r = s.w.dispatch(research('LIMIT dene'));
+    await s.until(() => ['done', 'failed'].includes(s.run(r.run_id).status));
+    const account = s.run(r.run_id).target;
+    const q = JSON.parse(readFileSync(path.join(s.home, 'quota', `${account}.json`), 'utf8'));
+    assert.equal(q.seven_day.used_percentage, 100);
+    assert.equal(q.five_hour.used_percentage, 29);
+  } finally { s.done(); }
 });

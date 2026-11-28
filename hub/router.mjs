@@ -71,10 +71,17 @@ export function riskOf(task, rules = loadRules()) {
   return out;
 }
 
-function quotaState(row, rules) {
-  if (!row || row.five_hour === null || row.five_hour === undefined) return 'unknown';
+// A window at 100% stays full until its reset time, even when the numbers are old.
+const blocked = (pct, resetsAt, nowSec) => Number(pct) >= 100 && Number(resetsAt) > nowSec;
+
+function quotaState(row, rules, now = Date.now()) {
+  if (!row) return 'unknown';
+  const nowSec = now / 1000;
+  if (blocked(row.five_hour, row.resets_at, nowSec) || blocked(row.seven_day, row.seven_resets_at, nowSec)) return 'full';
+  if (row.five_hour === null || row.five_hour === undefined) return 'unknown';
   // Desktop sessions do not run the statusline, so old numbers are not trusted.
   if (row.age_min === null || row.age_min === undefined || row.age_min > rules.stale_min) return 'unknown';
+  if (Number(row.seven_day) >= 100) return 'full';
   return row.five_hour >= rules.full_pct ? 'full' : 'ok';
 }
 
