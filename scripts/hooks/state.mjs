@@ -9,7 +9,7 @@ export function agentOsHome() {
 }
 
 export function accountName(env = process.env) {
-  const dir = String(env.CLAUDE_CONFIG_DIR || '').replace(/[\/]+$/, '');
+  const dir = String(env.CLAUDE_CONFIG_DIR || '').replace(/[\\/]+$/, '');
   return dir.endsWith('.claude-hesap2') ? 'claude2' : 'claude';
 }
 
@@ -19,14 +19,16 @@ function safe(s) {
 }
 
 export function enforceSpoolCap(dir, maxBytes = 50 * 1024 * 1024) {
-  let files;
-  try {
-    files = fs.readdirSync(dir).map((name) => {
-      const p = path.join(dir, name);
+  let names;
+  try { names = fs.readdirSync(dir); } catch { return; }
+  const files = [];
+  for (const name of names) {
+    const p = path.join(dir, name);
+    try {
       const st = fs.statSync(p);
-      return { p, size: st.size, mtime: st.mtimeMs, isFile: st.isFile() };
-    }).filter((f) => f.isFile);
-  } catch { return; }
+      if (st.isFile()) files.push({ p, size: st.size, mtime: st.mtimeMs });
+    } catch { /* vanished mid-pass: skip this file only */ }
+  }
   let total = files.reduce((n, f) => n + f.size, 0);
   files.sort((a, b) => a.mtime - b.mtime || a.p.localeCompare(b.p));
   for (const f of files) {

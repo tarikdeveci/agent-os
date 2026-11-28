@@ -20,10 +20,12 @@ async function main() {
     last_assistant_message: typeof input.last_assistant_message === 'string'
       ? input.last_assistant_message.slice(0, 500) : null,
   };
-  appendEvent(evt);
+  try { appendEvent(evt); } catch { /* spool failure must not skip state tracking */ }
   if (input.agent_type && input.session_id && input.agent_id) {
-    if (evt.event === 'SubagentStart') markStart(input.session_id, input.agent_id, input.agent_type);
-    else if (evt.event === 'SubagentStop') markStop(input.session_id, input.agent_id);
+    try {
+      if (evt.event === 'SubagentStart') markStart(input.session_id, input.agent_id, input.agent_type);
+      else if (evt.event === 'SubagentStop') markStop(input.session_id, input.agent_id);
+    } catch { /* ignore */ }
   }
 }
 
