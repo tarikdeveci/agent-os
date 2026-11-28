@@ -20,27 +20,67 @@
 
   <p id="notice" class="notice" hidden></p>
 
-  <main class="grid">
-    <section aria-labelledby="h-quota" class="card">
-      <h2 id="h-quota">Kota</h2>
-      <div id="quota" class="quota"></div>
-    </section>
+  <div class="app">
+    <aside class="side" aria-label="Kenar çubuğu">
+      <section aria-labelledby="h-runs" class="card">
+        <h2 id="h-runs">İşler</h2>
+        <p id="scores" class="muted"></p>
+        <ul id="runs" class="tree" role="tree"></ul>
+      </section>
 
-    <section aria-labelledby="h-approvals" class="card">
-      <h2 id="h-approvals">Onay kuyruğu <span id="approval-count" class="count">0</span></h2>
-      <div id="approvals"><p class="empty">Bekleyen onay yok.</p></div>
-    </section>
+      <section aria-labelledby="h-approvals" class="card">
+        <h2 id="h-approvals">Onay kuyruğu <span id="approval-count" class="count">0</span></h2>
+        <div id="approvals"><p class="empty">Bekleyen onay yok.</p></div>
+      </section>
 
-    <section aria-labelledby="h-runs" class="card wide">
-      <h2 id="h-runs">İşler</h2>
-      <p id="scores" class="muted"></p>
-      <ul id="runs" class="tree" role="tree"></ul>
-    </section>
-
-    <aside aria-labelledby="h-detail" class="card wide" id="detail-card" hidden>
-      <h2 id="h-detail">İş detayı</h2>
-      <div id="detail"></div>
+      <section aria-labelledby="h-quota" class="card">
+        <h2 id="h-quota">Kota</h2>
+        <div id="quota" class="quota"></div>
+      </section>
     </aside>
-  </main>
+
+    <main class="main">
+      <section aria-labelledby="h-new" class="card composer">
+        <h2 id="h-new">Yeni istek</h2>
+        <textarea id="c-prompt" rows="3" aria-label="İstek" placeholder="Ne yapılsın? (Ctrl+Enter ile gönder)"></textarea>
+        <div class="c-row">
+          <label>Klasör
+            <select id="c-folder"></select>
+          </label>
+          <input id="c-path" type="text" aria-label="Klasör yolu" placeholder="C:\klasör\yolu" hidden>
+          <label>Kim yapsın
+            <select id="c-target">
+              <option value="auto">Otomatik</option>
+              <option value="claude">claude</option>
+              <option value="claude2">claude2</option>
+              <option value="codex">codex</option>
+            </select>
+          </label>
+          <label class="check" title="Dosya yazan işler ayrı bir worktree'de çalışır, ana klasöre dokunmaz.">
+            <input id="c-writes" type="checkbox"> Dosya yazabilir
+          </label>
+          <button id="c-send" class="primary" type="button">Gönder</button>
+        </div>
+        <p id="c-info" class="muted" role="status"></p>
+      </section>
+
+      <section aria-labelledby="h-detail" class="card convo" id="detail-card">
+        <h2 id="h-detail">Konuşma</h2>
+        <p id="detail-empty" class="empty">Soldan bir iş seç ya da yukarıdan yeni istek yaz.</p>
+        <div id="detail" hidden>
+          <div id="chat" class="chat" tabindex="0" aria-label="Konuşma" aria-live="polite"></div>
+          <div class="reply">
+            <textarea id="r-prompt" rows="2" aria-label="Cevap yaz" placeholder="Cevap yaz (Ctrl+Enter ile gönder)" disabled></textarea>
+            <button id="r-send" class="primary" type="button" disabled>Cevapla</button>
+          </div>
+          <p id="r-info" class="muted" role="status"></p>
+          <details id="more">
+            <summary>Ayrıntılar</summary>
+            <div id="more-body"></div>
+          </details>
+        </div>
+      </section>
+    </main>
+  </div>
 </body>
 </html>

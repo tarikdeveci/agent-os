@@ -24,6 +24,7 @@
     "hub:status": "node hub/cli.mjs status",
     "hub:stop": "node hub/cli.mjs stop",
     "hub:open": "node hub/cli.mjs open",
+    "hub:app": "node scripts/hub-app.mjs",
     "hub:autostart": "node scripts/hub-autostart.mjs",
     "eval:routing": "node evals/routing/run.mjs",
     "eval:quality": "node evals/quality/score.mjs",
