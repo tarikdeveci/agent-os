@@ -6,10 +6,14 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { agentOsHome } from '../scripts/hooks/state.mjs';
 import { createHub, hubPort, sendJson, ensureToken, HOST } from './server.mjs';
-import { openDb, getMeta } from './db.mjs';
+import { openDb, getMeta, setMeta } from './db.mjs';
 import { ingestSpool } from './ingest.mjs';
+import { collectTranscripts } from './collector.mjs';
+import { pollQuota, pruneEvents } from './quota-poll.mjs';
 
 const INGEST_MS = 5000;
+const SLOW_MS = 60000;
+const PRUNE_MS = 24 * 3600 * 1000;
 
 const SELF = fileURLToPath(import.meta.url);
 
@@ -73,8 +77,26 @@ export async function runForeground({ home = agentOsHome(), port = hubPort() } =
     try { ingestSpool(db, spool); } catch (err) { process.stderr.write(`agent-os hub ingest: ${err?.stack || err}
 `); }
   };
+  let slowBusy = false;
+  const slow = async () => {
+    if (slowBusy) return;
+    slowBusy = true;
+    try {
+      pollQuota(db);
+      await collectTranscripts(db);
+      if (Date.now() - Number(getMeta(db, 'prune:last') || 0) > PRUNE_MS) {
+        pruneEvents(db);
+        setMeta(db, 'prune:last', Date.now());
+      }
+    } catch (err) {
+      process.stderr.write(`agent-os hub collect: ${err?.stack || err}
+`);
+    } finally { slowBusy = false; }
+  };
   tick();
+  slow();
   const timer = setInterval(tick, INGEST_MS);
+  const slowTimer = setInterval(slow, SLOW_MS);
   const hub = createHub({ home, port, routes: baseRoutes(db) });
   const bound = await hub.listen();
   const file = pidPath(home);
@@ -84,7 +106,7 @@ export async function runForeground({ home = agentOsHome(), port = hubPort() } =
   };
   process.on('exit', cleanup);
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) {
-    process.on(sig, () => { clearInterval(timer); hub.close().finally(() => { db.close(); process.exit(0); }); });
+    process.on(sig, () => { clearInterval(timer); clearInterval(slowTimer); hub.close().finally(() => { db.close(); process.exit(0); }); });
   }
   return { hub, db, port: bound };
 }

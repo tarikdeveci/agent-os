@@ -79,7 +79,7 @@ test('a foreign Host header is refused (DNS rebinding guard)', () => withHub(asy
 
 test('cli start, status and stop manage a detached hub', () => {
   const home = tmp();
-  const env = { ...process.env, AGENT_OS_HOME: home, AGENT_OS_HUB_PORT: String(17000 + (process.pid % 2000)) };
+  const env = { ...process.env, AGENT_OS_HOME: home, AGENT_OS_TARGET_HOME: home, AGENT_OS_HUB_PORT: String(17000 + (process.pid % 2000)) };
   const run = (cmd) => spawnSync(process.execPath, [CLI, cmd], { env, encoding: 'utf8', timeout: 15000 });
   try {
     mkdirSync(path.join(home, 'spool'));
