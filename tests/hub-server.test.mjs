@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import http from 'node:http';
 import os from 'node:os';
@@ -82,13 +82,19 @@ test('cli start, status and stop manage a detached hub', () => {
   const env = { ...process.env, AGENT_OS_HOME: home, AGENT_OS_HUB_PORT: String(17000 + (process.pid % 2000)) };
   const run = (cmd) => spawnSync(process.execPath, [CLI, cmd], { env, encoding: 'utf8', timeout: 15000 });
   try {
+    mkdirSync(path.join(home, 'spool'));
+    writeFileSync(path.join(home, 'spool', 'events-2026-11-28.jsonl'),
+      JSON.stringify({ ts: '2026-11-28T10:00:00Z', account: 'claude', event: 'Stop', session_id: 's' }) + '\n');
     assert.equal(run('status').status, 1);
     const s = run('start');
     assert.equal(s.status, 0, s.stderr);
     assert.match(s.stdout, /hub basladi/);
     assert.ok(existsSync(path.join(home, 'hub.pid')));
     assert.match(run('start').stdout, /zaten calisiyor/);
-    assert.equal(run('status').status, 0);
+    const st = run('status');
+    assert.equal(st.status, 0);
+    assert.match(st.stdout, /1 yeni, 0 bozuk/);
+    assert.match(st.stdout, /bekleyen onay: 0/);
     assert.match(run('stop').stdout, /durduruldu/);
     assert.equal(run('status').status, 1);
     assert.ok(!existsSync(path.join(home, 'hub.pid')));

@@ -80,6 +80,10 @@ test('runningCount tracks start/stop and ignores files older than 2 hours', () =
     assert.equal(runningCount('s2'), 0);
     assert.equal(existsSync(f), false);
     markStop('s2', 'nope');
+    assert.equal(existsSync(path.join(home, 'state', 'running', 's2')), false, 'empty session dir is removed');
+
+    run(home, JSON.stringify({ hook_event_name: 'SubagentStop', session_id: 's1', agent_id: 'b', agent_type: 'x' }));
+    assert.equal(existsSync(path.join(home, 'state', 'running', 's1')), false, 'last stop removes the session dir');
   } finally {
     if (prev === undefined) delete process.env.AGENT_OS_HOME; else process.env.AGENT_OS_HOME = prev;
     rmSync(home, { recursive: true, force: true });

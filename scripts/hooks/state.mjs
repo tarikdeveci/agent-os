@@ -58,7 +58,10 @@ export function markStart(sessionId, agentId, agentType) {
 }
 
 export function markStop(sessionId, agentId) {
-  try { fs.unlinkSync(path.join(runningDir(sessionId), `${safe(agentId)}.json`)); } catch { /* already gone */ }
+  const dir = runningDir(sessionId);
+  try { fs.unlinkSync(path.join(dir, `${safe(agentId)}.json`)); } catch { /* already gone */ }
+  // rmdir only succeeds on an empty dir, so a racing markStart keeps its file.
+  try { fs.rmdirSync(dir); } catch { /* not empty or gone */ }
 }
 
 export function runningCount(sessionId, now = Date.now()) {

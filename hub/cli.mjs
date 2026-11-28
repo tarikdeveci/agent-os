@@ -5,8 +5,11 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { agentOsHome } from '../scripts/hooks/state.mjs';
-import { createHub, hubPort, sendJson, HOST } from './server.mjs';
-import { openDb } from './db.mjs';
+import { createHub, hubPort, sendJson, ensureToken, HOST } from './server.mjs';
+import { openDb, getMeta } from './db.mjs';
+import { ingestSpool } from './ingest.mjs';
+
+const INGEST_MS = 5000;
 
 const SELF = fileURLToPath(import.meta.url);
 
@@ -44,6 +47,16 @@ export function baseRoutes(db) {
   return [
     {
       method: 'GET',
+      path: '/status',
+      handler: (req, res) => {
+        let ingest = null;
+        try { ingest = JSON.parse(getMeta(db, 'ingest:last') || 'null'); } catch { /* corrupt meta */ }
+        const pending = db.prepare("SELECT COUNT(*) AS n FROM approvals WHERE status = 'pending'").get().n;
+        sendJson(res, 200, { pid: process.pid, ingest, pending_approvals: pending });
+      },
+    },
+    {
+      method: 'GET',
       path: '/runs',
       handler: (req, res, m, url) => {
         const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 50, 1), 500);
@@ -55,6 +68,13 @@ export function baseRoutes(db) {
 
 export async function runForeground({ home = agentOsHome(), port = hubPort() } = {}) {
   const db = await openDb(path.join(home, 'hub.db'));
+  const spool = path.join(home, 'spool');
+  const tick = () => {
+    try { ingestSpool(db, spool); } catch (err) { process.stderr.write(`agent-os hub ingest: ${err?.stack || err}
+`); }
+  };
+  tick();
+  const timer = setInterval(tick, INGEST_MS);
   const hub = createHub({ home, port, routes: baseRoutes(db) });
   const bound = await hub.listen();
   const file = pidPath(home);
@@ -64,7 +84,7 @@ export async function runForeground({ home = agentOsHome(), port = hubPort() } =
   };
   process.on('exit', cleanup);
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) {
-    process.on(sig, () => { hub.close().finally(() => { db.close(); process.exit(0); }); });
+    process.on(sig, () => { clearInterval(timer); hub.close().finally(() => { db.close(); process.exit(0); }); });
   }
   return { hub, db, port: bound };
 }
@@ -99,6 +119,15 @@ async function status(home) {
   const info = await runningHub(home);
   if (!info) { console.log('hub calismiyor'); return 1; }
   console.log(`hub calisiyor: http://${HOST}:${info.port} (pid ${info.pid}, baslangic ${info.started_at})`);
+  try {
+    const r = await fetch(`http://${HOST}:${info.port}/status`, {
+      headers: { authorization: `Bearer ${ensureToken(home)}` }, signal: AbortSignal.timeout(1500),
+    });
+    const s = await r.json();
+    const i = s.ingest;
+    console.log(i ? `son iceri alma: ${i.ts} (${i.inserted} yeni, ${i.bad} bozuk satir)` : 'son iceri alma: yok');
+    console.log(`bekleyen onay: ${s.pending_approvals}`);
+  } catch { console.log('durum okunamadi'); }
   return 0;
 }
 
