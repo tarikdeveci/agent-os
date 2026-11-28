@@ -41,6 +41,6 @@ Uygulama planı 3 veya daha fazla birbirinden bağımsız görev içeriyorsa, ku
 
 ## Hesap devri
 
-Limit dolunca zincir: `claude` → `claude2` → Codex. Reaktif devir `StopFailure` hook'unda kurulu; ayrıntı `devret` skill'inde.
+Limit dolunca zincir: `claude` → `claude2` → Codex. Reaktif devir kurulu, sana iş düşmez (`StopFailure` hook'u); ayrıntı `devret` skill'inde.
 
-Proaktif (sadece `mcp__ccd_session_mgmt__get_usage` olan oturumlarda, ToolSearch ile yükle): yeni iş başında ve uzun işte yaklaşık her 30 araç çağrısında bak; 5 saatlik pencere %85 veya üstündeyse sormadan `/devret otomatik`. Haftalık pencere sebep değil, yüzdeyi tek satırla söyle. Kısa soruda devretme. Kullanıcı "devretme" derse o oturumda uygulama. Devredilen işi sorarsa `/devret durum`.
+Proaktif (sadece `mcp__ccd_session_mgmt__get_usage` olan oturumlarda, ToolSearch ile yükle): yeni iş başında ve uzun işte yaklaşık her 30 araç çağrısında bak; 5 saatlik pencere %85 veya üstündeyse sormadan `/devret otomatik`. Haftalık pencere sebep değil, yüzdeyi tek satırla söyle. Kısa soru cevapta devretme, kota yüzdesini tek satırla söyle. Kullanıcı "devretme" derse o oturumda uygulama. Devirden sonra iş beklerken, devraldıktan sonra ilk iş veya kullanıcı devredilen işi sorduğunda: önce `/devret durum`.

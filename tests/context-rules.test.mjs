@@ -12,7 +12,8 @@ const BEFORE_CLAUDE_TOKENS = 1653;
 
 test('claude render keeps every required rule', () => {
   for (const s of ['200k', 'docs/handoff', 'Uzun tire', 'Artifact', 'en fazla 2', 'subagent-driven',
-    'codex skill', 'Junk kontrolü', 'graphify-out/', 'claude2']) {
+    'codex skill', 'Junk kontrolü', 'graphify-out/', 'claude2',
+    '%85', 'devretme', 'sonnet', 'Opus', 'devret durum']) {
     assert.ok(claude.includes(s), `claude render missing: ${s}`);
   }
 });
