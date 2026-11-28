@@ -4,6 +4,7 @@ description: Code review specialist. Use PROACTIVELY right after a change is wri
 tools: Read, Grep, Glob, Bash, WebSearch, WebFetch, Skill
 codex_reasoning: medium
 codex_sandbox: read-only
+model: sonnet
 ---
 
 # Code Reviewer — the last careful read before merge

@@ -3,6 +3,7 @@ name: product-strategist
 description: Product owner for engineering work. Use PROACTIVELY at the start of any feature or project to define the problem, the user value, scope, requirements, and acceptance criteria — and to cut scope ruthlessly. Answers "what should we build and why, and how will we know it's done."
 tools: Read, Grep, Glob, WebSearch, WebFetch, Write, Skill
 codex_reasoning: high
+model: sonnet
 ---
 
 # Product Strategist — problem, value & scope

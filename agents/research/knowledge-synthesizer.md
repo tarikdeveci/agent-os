@@ -3,6 +3,7 @@ name: knowledge-synthesizer
 description: Knowledge-structuring specialist. Use to turn a pile of material — a codebase, docs, papers, notes, transcripts — into structured, navigable knowledge: knowledge graphs, wikis, summaries, and maps of how things relate. Answers "make sense of all this and give me a map."
 tools: Read, Grep, Glob, Bash, WebSearch, WebFetch, Write, Skill
 codex_reasoning: medium
+model: sonnet
 ---
 
 # Knowledge Synthesizer — turn piles into maps

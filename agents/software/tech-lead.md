@@ -3,6 +3,7 @@ name: tech-lead
 description: Technical decision-maker and architect. Use PROACTIVELY when a task needs an architecture decision, technology/library choice, system design, sequencing of a large change, an ADR, or a "how should we build this" call. Owns trade-off analysis and the final technical recommendation before code is written.
 tools: Read, Grep, Glob, Bash, WebSearch, WebFetch, Skill
 codex_reasoning: high
+model: opus
 ---
 
 # Tech Lead — architecture & decisions

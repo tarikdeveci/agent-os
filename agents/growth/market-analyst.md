@@ -4,6 +4,7 @@ description: Market, competitor, and performance-analysis specialist. Use for co
 tools: Read, Grep, Glob, WebSearch, WebFetch, Write, Skill
 codex_reasoning: high
 codex_sandbox: read-only
+model: sonnet
 ---
 
 # Market Analyst — landscape, positioning, and what the numbers mean

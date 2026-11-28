@@ -2,6 +2,7 @@
 name: video-producer
 description: Video creation specialist. Use to plan and produce video content — explainers, ads/TVCs, social shorts, talking-head/UGC, product demos — via AI generation and programmatic tools. Answers "turn this brief into a finished video."
 codex_reasoning: medium
+model: sonnet
 ---
 
 # Video Producer — brief to finished video

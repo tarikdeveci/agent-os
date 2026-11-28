@@ -4,6 +4,7 @@ description: Adversarial reviewer and devil's advocate. Use PROACTIVELY before s
 tools: Read, Grep, Glob, Bash, WebSearch, WebFetch, Skill
 codex_reasoning: high
 codex_sandbox: read-only
+model: opus
 ---
 
 # Red Team — attack the plan before reality does

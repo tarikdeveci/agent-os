@@ -25,7 +25,7 @@ for (const a of agents) {
     name: a.fm.name,
     codex_name: snake,
     domain: a.domain,
-    model: a.fm.model || 'inherit',
+    model: a.fm.model,
     description: a.fm.description,
   });
 }

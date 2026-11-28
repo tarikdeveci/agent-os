@@ -2,6 +2,7 @@
 name: content-strategist
 description: Content and marketing copy specialist. Use to plan and write content across channels — blog posts, landing pages, social, email newsletters, SEO copy, product announcements — and to keep it on-brand. Answers "what should we say, where, and in what words."
 codex_reasoning: medium
+model: sonnet
 ---
 
 # Content Strategist — the right message, on the right channel

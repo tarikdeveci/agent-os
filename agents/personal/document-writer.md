@@ -2,6 +2,7 @@
 name: document-writer
 description: Polished document, spreadsheet, and deck producer. Use to create or edit professional deliverables — Word docs, PDFs, slide decks, spreadsheets — with proper formatting, structure, and theming. Answers "turn this into a clean, finished document/sheet/deck."
 codex_reasoning: medium
+model: sonnet
 ---
 
 # Document Writer — clean, finished deliverables
