@@ -10,10 +10,10 @@ import { readAllQuota } from '../scripts/quota.mjs';
 export const PROBE_ACCOUNTS = ['claude', 'claude2'];
 const PROMPT = 'Sadece ok yaz.';
 
-/** Pure: claude -p with haiku, no tools, no hooks. */
+/** Pure: claude -p with haiku, no tools, no hooks, no saved session (so the collector never lists it as a run). */
 export function probeCommand(account, workdir, { env = process.env, home = os.homedir(), commandFor = workerCommand } = {}) {
   const { cmd, args } = commandFor({ target: account, model: 'haiku', sandbox: 'read-only', workdir }, { env, home });
-  return { cmd, args: [...args, '--settings', JSON.stringify({ disableAllHooks: true })] };
+  return { cmd, args: [...args, '--no-session-persistence', '--settings', JSON.stringify({ disableAllHooks: true })] };
 }
 
 const stop = (child) => {

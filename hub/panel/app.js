@@ -3,8 +3,10 @@
 'use strict';
 
 const ACTIVE = ['queued', 'awaiting_approval', 'running'];
+const FINAL = ['done', 'failed', 'stopped'];
 const STATUS_TR = { queued: 'sırada', awaiting_approval: 'onay bekliyor', running: 'çalışıyor', done: 'bitti', failed: 'hata', stopped: 'durduruldu' };
-const state = { runs: [], quota: [], approvals: [], selected: null, replyTo: null, project: '', lastStep: new Map() };
+const STALE_MIN = 30;
+const state = { runs: [], quota: [], approvals: [], selected: null, detail: null, replyTo: null, project: '', lastStep: new Map() };
 const $ = (id) => document.getElementById(id);
 
 function takeToken() {
@@ -25,7 +27,7 @@ function el(tag, attrs = {}, ...kids) {
     else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
     else n.setAttribute(k, v === true ? '' : v);
   }
-  for (const k of kids.flat()) if (k !== null && k !== undefined) n.append(k instanceof Node ? k : String(k));
+  for (const k of kids.flat()) if (k !== null && k !== undefined && k !== false) n.append(k instanceof Node ? k : String(k));
   return n;
 }
 
@@ -45,7 +47,19 @@ async function api(path, { method = 'GET', body } = {}) {
   return data;
 }
 
-const fmtTime = (iso) => (iso ? new Date(iso).toLocaleString('tr-TR', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : '');
+// ISO strings, unix seconds (quota files) and milliseconds all land here.
+function toDate(v) {
+  if (v === null || v === undefined || v === '') return null;
+  const n = typeof v === 'number' ? v : Number(v);
+  const d = Number.isFinite(n) ? new Date(n < 1e12 ? n * 1000 : n) : new Date(v);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+function fmtTime(v) {
+  const d = toDate(v);
+  if (!d) return '';
+  const today = new Date().toDateString() === d.toDateString();
+  return d.toLocaleString('tr-TR', today ? { hour: '2-digit', minute: '2-digit' } : { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
 function fmtDur(run) {
   const a = Date.parse(run.started_at || run.created_at);
   if (!a) return '';
@@ -57,57 +71,57 @@ function fmtDur(run) {
 const runTitle = (r) => r.agent_type || r.task || r.id;
 const runAccount = (r) => r.account || r.target || '';
 const inProject = (r) => !state.project || r.project === state.project;
+const statusTr = (s) => STATUS_TR[s] ?? s;
+// Run ids look like cs:<uuid>; the server matches the raw path, so ':' must stay as it is.
+const rid = (id) => encodeURIComponent(id).replace(/%3A/gi, ':');
 
 // ---- quota
 function meter(label, pct) {
   const known = typeof pct === 'number';
   const high = known && pct >= 85;
-  const fill = el('div', { class: `fill${high ? ' high' : ''}` });
+  const fill = el('div', { class: 'fill' });
   fill.style.width = `${known ? Math.min(pct, 100) : 0}%`; // CSSOM, not a style attribute: the CSP blocks those
-  return el('div', { class: 'meter' },
-    el('span', {}, label),
-    el('div', { class: 'track', role: 'meter', 'aria-label': label, 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': known ? String(pct) : null }, fill),
-    el('span', { class: `pct${high ? ' high' : ''}` }, known ? `%${Math.round(pct)}` : 'bilinmiyor'));
+  return el('div', { class: `meter${high ? ' high' : ''}` },
+    el('div', { class: 'lbl' }, el('span', {}, label), el('b', {}, known ? `%${Math.round(pct)}` : '?')),
+    el('div', { class: 'track', role: 'meter', 'aria-label': `${label} kullanım`, 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': known ? String(pct) : null }, fill));
 }
 function renderQuota() {
   const box = $('quota');
-  box.replaceChildren(...state.quota.map((q) => el('div', { class: 'acct' },
-    el('div', { class: 'acct-head' },
-      el('strong', {}, q.account),
-      el('small', {}, [q.resets_at ? `sıfırlanma ${fmtTime(q.resets_at)}` : '', q.age_min === null || q.age_min === undefined ? 'veri yok' : `${q.age_min} dk önceki veri`].filter(Boolean).join(' · '))),
-    meter('5 saat', q.five_hour),
-    meter('Haftalık', q.seven_day))));
-  if (!state.quota.length) box.replaceChildren(el('p', { class: 'empty' }, 'Kota okunamadı.'));
+  if (!state.quota.length) return box.replaceChildren(el('p', { class: 'empty' }, 'Kota okunamadı.'));
+  box.replaceChildren(...state.quota.map((q) => {
+    const age = q.age_min;
+    const stale = age === null || age === undefined || age > STALE_MIN;
+    const note = age === null || age === undefined ? 'veri yok' : age < 1 ? 'şimdi' : `${age} dk önce`;
+    const weekFull = q.seven_day >= 100 && q.seven_resets_at;
+    const fiveFull = q.five_hour >= 100 && q.resets_at;
+    return el('div', { class: 'acct' },
+      el('div', { class: 'acct-head' }, el('strong', {}, q.account),
+        el('span', { class: `note${stale ? ' stale' : ''}`, title: stale ? 'Veri eski; Yenile ile tazele' : null }, note)),
+      el('div', { class: 'bars' }, meter('5 saat', q.five_hour), meter('Haftalık', q.seven_day)),
+      weekFull ? el('div', { class: 'full' }, `Haftalık dolu, ${fmtTime(q.seven_resets_at)} açılır`)
+        : fiveFull ? el('div', { class: 'full' }, `5 saatlik dolu, ${fmtTime(q.resets_at)} açılır`) : null);
+  }));
+}
+async function refreshQuota() {
+  const b = $('q-refresh');
+  b.disabled = true; b.textContent = 'Yenileniyor…';
+  try {
+    const r = await api('/api/quota/refresh', { method: 'POST' });
+    state.quota = r.quota || state.quota;
+    renderQuota();
+  } catch (e) { notice(`Kota yenilenemedi: ${e.message}`); } finally { b.disabled = false; b.textContent = 'Yenile'; }
 }
 
-// ---- approvals
-async function decide(id, action, note) {
-  try {
-    await api(`/api/approvals/${id}`, { method: 'POST', body: { action, note: note || null } });
-    await refresh();
-  } catch (e) { notice(`Onay işlenemedi: ${e.message}`); }
-}
+// ---- sidebar: approvals and runs
 function renderApprovals() {
   const list = state.approvals.filter(inProject);
   $('approval-count').textContent = String(list.length);
-  const box = $('approvals');
-  if (!list.length) return box.replaceChildren(el('p', { class: 'empty' }, 'Bekleyen onay yok.'));
-  box.replaceChildren(...list.map((a) => {
-    const note = el('textarea', { 'aria-label': 'Düzeltme notu', placeholder: 'İşçiye iletilecek düzeltme ya da gerekçe', hidden: true });
-    return el('article', { class: 'approval', 'aria-label': `Onay ${a.id}` },
-      el('div', {}, el('strong', {}, a.task || a.run_id), ' ', el('span', { class: 'muted' }, `${a.target || ''} ${a.model || ''} · ${a.project || ''}`)),
-      el('div', {}, 'Risk: ', el('span', { class: 'risk' }, a.risk)),
-      a.reason ? el('div', { class: 'muted' }, a.reason) : null,
-      el('pre', {}, a.prompt || ''),
-      note,
-      el('div', { class: 'actions' },
-        el('button', { class: 'primary', type: 'button', onclick: () => decide(a.id, 'approve', note.value) }, 'Onayla'),
-        el('button', { type: 'button', onclick: () => { if (note.hidden) { note.hidden = false; note.focus(); } else decide(a.id, 'approve', note.value); } }, 'Düzelt'),
-        el('button', { class: 'danger', type: 'button', onclick: () => decide(a.id, 'reject', note.value) }, 'Reddet')));
-  }));
+  $('approvals-box').hidden = !list.length;
+  $('approvals').replaceChildren(...list.map((a) => el('li', {},
+    el('button', { class: 'ap', type: 'button', onclick: () => select(a.run_id) },
+      el('span', { class: 't' }, a.task || a.run_id),
+      el('span', { class: 'm' }, `Risk: ${a.risk}`)))));
 }
-
-// ---- runs tree
 function renderRuns() {
   const runs = state.runs.filter(inProject);
   const ids = new Set(runs.map((r) => r.id));
@@ -118,17 +132,14 @@ function renderRuns() {
     kids.get(p).push(r);
   }
   const node = (r) => {
-    const step = state.lastStep.get(r.id) || r.summary || (STATUS_TR[r.status] ?? r.status);
     const children = kids.get(r.id) || [];
+    const live = ACTIVE.includes(r.status);
+    const meta = [runAccount(r), live ? (state.lastStep.get(r.id) || statusTr(r.status)) : statusTr(r.status), fmtDur(r)].filter(Boolean).join(' · ');
     return el('li', { role: 'treeitem', 'aria-expanded': children.length ? 'true' : null },
-      el('button', { class: 'row', type: 'button', 'aria-selected': state.selected === r.id ? 'true' : 'false', onclick: () => select(r.id) },
-        el('span', { class: `dot ${r.status}`, title: STATUS_TR[r.status] ?? r.status }),
-        el('span', { title: runTitle(r) }, runTitle(r)),
-        el('span', {}, runAccount(r)),
-        el('span', { class: 'opt' }, r.model || ''),
-        el('span', { class: 'opt' }, fmtDur(r)),
-        el('span', { class: 'opt', title: r.score ? 'Codex puanı' : null }, r.score ? `${r.score}/5` : ''),
-        el('span', { class: 'step opt', title: step }, step)),
+      el('button', { class: `row${live ? '' : ' old'}`, type: 'button', 'aria-selected': state.selected === r.id ? 'true' : 'false', title: r.summary || runTitle(r), onclick: () => select(r.id) },
+        el('span', { class: `dot ${r.status}`, 'aria-hidden': 'true' }),
+        el('span', { class: 't' }, runTitle(r)),
+        el('span', { class: 'm' }, meta)),
       children.length ? el('ul', { role: 'group' }, children.map(node)) : null);
   };
   const avg = new Map();
@@ -137,48 +148,36 @@ function renderRuns() {
     const a = avg.get(r.target) || { sum: 0, n: 0 };
     avg.set(r.target, { sum: a.sum + r.score, n: a.n + 1 });
   }
-  $('scores').textContent = avg.size
-    ? `Ortalama puan: ${[...avg].map(([t, a]) => `${t} ${(a.sum / a.n).toFixed(1)} (${a.n})`).join(', ')}`
-    : '';
+  $('scores').textContent = avg.size ? `puan ${[...avg].map(([t, a]) => `${t} ${(a.sum / a.n).toFixed(1)}`).join(', ')}` : '';
   const roots = kids.get(null) || [];
-  $('runs').replaceChildren(...(roots.length ? roots.map(node) : [el('li', { class: 'empty' }, 'İş yok.')]));
+  $('runs').replaceChildren(...(roots.length ? roots.map(node) : [el('li', { class: 'empty' }, 'Henüz iş yok.')]));
 }
-
 function renderProjects() {
   const sel = $('project');
   const names = [...new Set(state.runs.map((r) => r.project).filter(Boolean))].sort();
-  const keep = state.project;
-  sel.replaceChildren(el('option', { value: '' }, 'Hepsi'), ...names.map((n) => el('option', { value: n, selected: n === keep }, n)));
+  sel.replaceChildren(el('option', { value: '' }, 'Hepsi'), ...names.map((n) => el('option', { value: n, selected: n === state.project }, n)));
 }
 
-// ---- detail: conversation
-const FINAL = ['done', 'failed', 'stopped'];
+// ---- conversation
 let loadSeq = 0;
 let stick = true; // follow the newest message unless the user scrolled up
 
-async function stopRun(id) {
-  try { await api(`/api/runs/${encodeURIComponent(id)}/stop`, { method: 'POST' }); await refresh(); } catch (e) { notice(`Durdurulamadı: ${e.message}`); }
-}
-function bubble(cls, who, text) {
-  return el('div', { class: `msg ${cls}` }, el('div', { class: 'who' }, who), el('div', { class: 'txt' }, text));
-}
 function renderThread(thread) {
   const out = [];
   for (const t of thread) {
-    out.push(bubble('user', 'Sen', t.prompt || ''));
+    out.push(el('div', { class: 'msg user' }, t.prompt || ''));
     for (const m of t.messages || []) {
       if (m.role === 'tool') out.push(el('div', { class: 'msg tool', title: fmtTime(m.ts) }, m.text));
-      else out.push(bubble('assistant', `${t.target || 'ajan'}${t.model ? ` · ${t.model}` : ''}`, m.text));
+      else out.push(el('div', { class: 'msg assistant' }, el('div', { class: 'who' }, `${t.target || 'ajan'}${t.model ? ` · ${t.model}` : ''}`), el('div', {}, m.text)));
     }
     const live = ACTIVE.includes(t.status);
-    out.push(el('div', { class: 'runline' },
-      el('span', { class: `dot ${t.status}` }), ` ${STATUS_TR[t.status] ?? t.status}`,
-      t.target ? ` · ${t.target}` : '', t.started_at ? ` · ${fmtDur(t)}` : '',
-      live ? ' · yazıyor...' : '',
-      !live && t.summary && !(t.messages || []).length ? ` · ${t.summary}` : ''));
+    const showSummary = !live && t.summary && !(t.messages || []).length;
+    out.push(el('div', { class: `turnline${live ? ' live' : ''}` },
+      el('span', { class: `dot ${t.status}`, 'aria-hidden': 'true' }),
+      [statusTr(t.status), t.target, t.started_at ? fmtDur(t) : '', live ? 'yazıyor…' : '', showSummary ? t.summary : ''].filter(Boolean).join(' · ')));
   }
+  $('thread').replaceChildren(...out);
   const chat = $('chat');
-  chat.replaceChildren(...out);
   if (stick) chat.scrollTop = chat.scrollHeight;
 }
 function renderMore(d) {
@@ -186,48 +185,106 @@ function renderMore(d) {
   const kv = (k, v) => (v === null || v === undefined || v === '' ? [] : [el('dt', {}, k), el('dd', {}, String(v))]);
   $('more-body').replaceChildren(...[
     el('dl', { class: 'kv' },
-      kv('İş', runTitle(r)), kv('Durum', STATUS_TR[r.status] ?? r.status), kv('Hesap', runAccount(r)), kv('Model', r.model),
-      kv('Proje', r.project), kv('Süre', fmtDur(r)), kv('Özet', r.summary), kv('Puan', r.score ? `${r.score}/5` : null),
+      kv('Durum', statusTr(r.status)), kv('Hesap', runAccount(r)), kv('Model', r.model), kv('Proje', r.project),
+      kv('Süre', fmtDur(r)), kv('Puan', r.score ? `${r.score}/5` : null),
       kv('Yönlendirme', d.route ? `${d.route.target}${d.route.rule_id ? ` (${d.route.rule_id})` : ''}: ${d.route.reason || ''}` : r.reason),
-      kv('Branch', d.branch), kv('Transkript', d.transcript), kv('Çalışma klasörü', r.cwd)),
+      kv('Branch', d.branch), kv('Klasör', r.cwd), kv('Transkript', d.transcript), kv('Kimlik', r.id)),
     d.diff ? [el('h3', {}, 'Değişen dosyalar'), el('pre', {}, [d.diff.stat || 'değişiklik yok', ...(d.diff.untracked || []).map((f) => `\n? ${f}`)].join(''))] : null,
     d.approvals?.length ? [el('h3', {}, 'Onaylar'), el('ul', { class: 'events' }, d.approvals.map((a) => el('li', {}, `${a.status} · ${a.risk}${a.note ? ` · ${a.note}` : ''}`)))] : null,
     el('h3', {}, 'Son olaylar'),
     d.events?.length ? el('ul', { class: 'events' }, d.events.map((e) => el('li', {}, `${fmtTime(e.ts)} ${e.event}`))) : el('p', { class: 'empty' }, 'Olay yok.'),
   ].flat().filter(Boolean));
 }
-function renderReplyBox(d) {
-  const last = (d.thread && d.thread[d.thread.length - 1]) || d.run;
-  const ok = FINAL.includes(last.status);
-  $('r-prompt').disabled = !ok;
-  $('r-send').disabled = !ok;
-  $('r-prompt').placeholder = ok ? 'Cevap yaz (Ctrl+Enter ile gönder)' : 'İş sürerken cevap yazılamaz';
-  state.replyTo = ok ? last.id : null;
-  const canStop = ACTIVE.includes(last.status) && (d.run.source === 'hub' || last.source === 'hub');
-  $('h-detail').replaceChildren(el('span', {}, 'Konuşma'), ' ',
-    canStop ? el('button', { class: 'danger small', type: 'button', onclick: () => stopRun(last.id) }, 'Durdur') : null);
+async function decide(id, action, note) {
+  try {
+    await api(`/api/approvals/${id}`, { method: 'POST', body: { action, note: note || null } });
+    await refresh();
+  } catch (e) { notice(`Onay işlenemedi: ${e.message}`); }
+}
+function renderApproval(last) {
+  const box = $('approval');
+  const a = last && last.status === 'awaiting_approval' ? state.approvals.find((x) => x.run_id === last.id) : null;
+  box.hidden = !a;
+  $('composer').hidden = Boolean(a);
+  if (!a) return box.replaceChildren();
+  const note = el('textarea', { 'aria-label': 'Düzeltme notu', placeholder: 'İşçiye iletilecek düzeltme ya da gerekçe (isteğe bağlı)' });
+  box.replaceChildren(
+    el('h2', {}, `Onay gerekiyor: ${a.risk}`),
+    a.reason ? el('div', { class: 'muted small' }, a.reason) : null,
+    el('pre', {}, a.prompt || ''),
+    note,
+    el('div', { class: 'actions' },
+      el('button', { class: 'primary', type: 'button', onclick: () => decide(a.id, 'approve', note.value) }, 'Onayla'),
+      el('button', { class: 'danger', type: 'button', onclick: () => decide(a.id, 'reject', note.value) }, 'Reddet')));
+}
+function setHeader(last) {
+  const chip = $('status');
+  if (!last) {
+    $('title').textContent = 'Yeni istek';
+    chip.hidden = true;
+    $('stop').hidden = true;
+    $('more-toggle').hidden = true;
+    return;
+  }
+  $('title').textContent = runTitle(state.detail.run);
+  chip.hidden = false;
+  chip.className = `chip ${last.status}`;
+  chip.replaceChildren(el('span', { class: `dot ${last.status}`, 'aria-hidden': 'true' }), statusTr(last.status));
+  $('stop').hidden = !(ACTIVE.includes(last.status) && last.source !== 'collector' && (state.detail.run.source === 'hub' || last.source === 'hub'));
+  $('stop').onclick = () => stopRun(last.id);
+  $('more-toggle').hidden = false;
+}
+function setComposer(last) {
+  const reply = Boolean(last);
+  const ok = !reply || FINAL.includes(last.status);
+  $('c-new').hidden = reply;
+  $('c-ctx').hidden = !reply;
+  $('c-ctx').textContent = reply ? `${last.target || runAccount(last) || 'ajan'} ile devam` : '';
+  $('c-prompt').disabled = !ok;
+  $('c-send').disabled = !ok;
+  $('c-prompt').placeholder = !reply ? 'Ne yapılsın?' : ok ? 'Cevap yaz' : 'İş sürerken cevap yazılamaz';
+  $('c-send').textContent = reply ? 'Cevapla' : 'Gönder';
+  state.replyTo = reply && ok ? last.id : null;
+}
+async function stopRun(id) {
+  try { await api(`/api/runs/${rid(id)}/stop`, { method: 'POST' }); await refresh(); } catch (e) { notice(`Durdurulamadı: ${e.message}`); }
+}
+function newRequest() {
+  state.selected = null; state.detail = null; loadSeq++;
+  $('welcome').hidden = false; $('thread').hidden = true;
+  showMore(false);
+  setHeader(null); setComposer(null); renderApproval(null); renderRuns();
+  $('c-info').textContent = '';
+  $('c-prompt').focus();
 }
 async function select(id) {
+  if (state.selected !== id) stick = true;
   state.selected = id;
   renderRuns();
   const seq = ++loadSeq;
   let d;
-  try { d = await api(`/api/runs/${encodeURIComponent(id)}`); } catch (e) { return notice(`Detay okunamadı: ${e.message}`); }
+  try { d = await api(`/api/runs/${rid(id)}`); } catch (e) { return notice(`Ayrıntı okunamadı: ${e.message}`); }
   if (seq !== loadSeq) return; // a newer selection won
-  $('detail-empty').hidden = true;
-  $('detail').hidden = false;
-  renderThread(d.thread && d.thread.length ? d.thread : [{ ...d.run, messages: [] }]);
+  state.detail = d;
+  const thread = d.thread && d.thread.length ? d.thread : [{ ...d.run, messages: [] }];
+  const last = { source: d.run.source, ...thread[thread.length - 1] };
+  $('welcome').hidden = true; $('thread').hidden = false;
+  renderThread(thread);
   renderMore(d);
-  renderReplyBox(d);
+  setHeader(last); setComposer(last); renderApproval(last);
+}
+function showMore(on) {
+  $('more').hidden = !on;
+  $('more-toggle').setAttribute('aria-expanded', String(on));
 }
 
 // ---- composer
 async function loadFolders() {
   let folders = [];
-  try { folders = (await api('/api/folders')).folders || []; } catch { /* composer still works with a typed path */ }
+  try { folders = (await api('/api/folders')).folders || []; } catch { /* a typed path still works */ }
   const sel = $('c-folder');
   const cur = sel.value;
-  sel.replaceChildren(...folders.map((f) => el('option', { value: f }, f)), el('option', { value: '__other' }, 'Başka klasör yaz...'));
+  sel.replaceChildren(...folders.map((f) => el('option', { value: f, title: f }, f.split(/[\\/]/).filter(Boolean).slice(-2).join('/'))), el('option', { value: '__other' }, 'Başka klasör…'));
   if (cur && [...sel.options].some((o) => o.value === cur)) sel.value = cur;
   onFolderChange();
 }
@@ -240,47 +297,49 @@ function onFolderChange() {
 function decisionLine(res) {
   const dec = res.decision || {};
   const head = [dec.target ? `${dec.target}${dec.model ? ` · ${dec.model}` : ''}` : '', dec.reason || ''].filter(Boolean).join(': ');
-  return res.status === 'awaiting_approval' ? `${head} Onay kuyruğunda bekliyor.`.trim() : head;
+  return res.status === 'awaiting_approval' ? `${head} Onay bekliyor.`.trim() : head;
 }
-async function sendComposer() {
+async function send(e) {
+  if (e) e.preventDefault();
   const prompt = $('c-prompt').value.trim();
-  const cwd = ($('c-folder').value === '__other' ? $('c-path').value : $('c-folder').value).trim();
   const info = $('c-info');
-  if (!prompt) return void (info.textContent = 'İstek boş olamaz.');
-  if (!cwd) return void (info.textContent = 'Bir klasör seç ya da yaz.');
+  if (!prompt) return void (info.textContent = 'Önce bir şey yaz.');
+  const reply = state.replyTo;
+  const cwd = ($('c-folder').value === '__other' ? $('c-path').value : $('c-folder').value).trim();
+  if (!reply && !cwd) return void (info.textContent = 'Bir klasör seç ya da yaz.');
   const btn = $('c-send');
-  btn.disabled = true; btn.textContent = 'Gönderiliyor...';
+  const label = btn.textContent;
+  btn.disabled = true; btn.textContent = 'Gönderiliyor…';
   try {
-    const res = await api('/api/runs', { method: 'POST', body: { prompt, cwd, target: $('c-target').value, writes: $('c-writes').checked } });
+    const res = reply
+      ? await api(`/api/runs/${rid(reply)}/reply`, { method: 'POST', body: { prompt } })
+      : await api('/api/runs', { method: 'POST', body: { prompt, cwd, target: $('c-target').value, writes: $('c-writes').checked } });
     $('c-prompt').value = '';
+    autosize();
     info.textContent = decisionLine(res);
     stick = true;
     await refresh();
     await select(res.run_id);
-    loadFolders();
-  } catch (e) { info.textContent = `Gönderilemedi: ${e.message}`; } finally { btn.disabled = false; btn.textContent = 'Gönder'; }
+    if (!reply) loadFolders();
+  } catch (err) {
+    info.textContent = `Gönderilemedi: ${err.message}`;
+    btn.disabled = false; btn.textContent = label;
+  }
 }
-async function sendReply() {
-  const prompt = $('r-prompt').value.trim();
-  if (!prompt || !state.replyTo) return;
-  const btn = $('r-send');
-  btn.disabled = true; btn.textContent = 'Gönderiliyor...';
-  try {
-    const res = await api(`/api/runs/${encodeURIComponent(state.replyTo)}/reply`, { method: 'POST', body: { prompt } });
-    $('r-prompt').value = '';
-    $('r-info').textContent = decisionLine(res);
-    stick = true;
-    await refresh();
-    await select(res.run_id);
-  } catch (e) { $('r-info').textContent = `Cevap gönderilemedi: ${e.message}`; } finally { btn.textContent = 'Cevapla'; btn.disabled = !state.replyTo; }
+function autosize() {
+  const t = $('c-prompt');
+  t.style.height = 'auto';
+  t.style.height = `${Math.min(t.scrollHeight, window.innerHeight * 0.4)}px`;
 }
-const ctrlEnter = (fn) => (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); fn(); } };
 function initComposer() {
-  $('c-send').addEventListener('click', sendComposer);
-  $('c-prompt').addEventListener('keydown', ctrlEnter(sendComposer));
+  $('composer').addEventListener('submit', send);
+  $('c-prompt').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(e); });
+  $('c-prompt').addEventListener('input', autosize);
   $('c-folder').addEventListener('change', onFolderChange);
-  $('r-send').addEventListener('click', sendReply);
-  $('r-prompt').addEventListener('keydown', ctrlEnter(sendReply));
+  $('new').addEventListener('click', newRequest);
+  $('q-refresh').addEventListener('click', refreshQuota);
+  $('more-toggle').addEventListener('click', () => showMore($('more').hidden));
+  $('more-close').addEventListener('click', () => showMore(false));
   $('chat').addEventListener('scroll', () => { const c = $('chat'); stick = c.scrollHeight - c.scrollTop - c.clientHeight < 40; });
   loadFolders();
 }
@@ -327,7 +386,7 @@ async function listen() {
         }
       }
     } catch { /* reconnect below */ }
-    setConn('bağlantı koptu, yeniden deneniyor', 'down');
+    setConn('koptu', 'down');
     await new Promise((res) => setTimeout(res, 3000));
   }
 }
@@ -346,6 +405,7 @@ function initTheme() {
 document.addEventListener('DOMContentLoaded', () => {
   initTheme();
   initComposer();
+  newRequest();
   $('project').addEventListener('change', (e) => { state.project = e.target.value; renderApprovals(); renderRuns(); });
   if (!token) {
     setConn('token yok', 'down');

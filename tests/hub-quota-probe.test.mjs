@@ -30,7 +30,7 @@ test('probeCommand is a haiku call with hooks turned off', () => {
   assert.equal(c.cmd, 'C');
   assert.deepEqual(c.args.slice(c.args.indexOf('--model'), c.args.indexOf('--model') + 2), ['--model', 'haiku']);
   assert.ok(c.args.includes('Bash'), 'no tools');
-  assert.deepEqual(c.args.slice(-2), ['--settings', '{"disableAllHooks":true}']);
+  assert.deepEqual(c.args.slice(-3), ['--no-session-persistence', '--settings', '{"disableAllHooks":true}']);
 });
 
 test('a forced refresh probes both accounts and writes their quota files', async () => {

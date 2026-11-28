@@ -4,83 +4,101 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>agent-os panel</title>
+  <title>agent-os</title>
   <link rel="stylesheet" href="/panel/style.css">
   <script src="/panel/app.js" defer></script>
 </head>
 <body>
-  <header class="bar">
-    <h1>agent-os</h1>
-    <label class="filter">Proje
-      <select id="project"><option value="">Hepsi</option></select>
-    </label>
-    <span id="conn" class="conn" role="status">bağlanıyor</span>
-    <button id="theme" type="button" aria-label="Temayı değiştir">Tema</button>
-  </header>
-
-  <p id="notice" class="notice" hidden></p>
-
-  <div class="app">
+  <div class="shell">
     <aside class="side" aria-label="Kenar çubuğu">
-      <section aria-labelledby="h-runs" class="card">
-        <h2 id="h-runs">İşler</h2>
-        <p id="scores" class="muted"></p>
-        <ul id="runs" class="tree" role="tree"></ul>
+      <div class="brand">
+        <span class="mark" aria-hidden="true"></span>
+        <strong>agent-os</strong>
+        <span id="conn" class="conn" role="status" title="Hub bağlantısı">bağlanıyor</span>
+      </div>
+      <button id="new" class="primary wide" type="button">Yeni istek</button>
+      <label class="field">Proje
+        <select id="project"><option value="">Hepsi</option></select>
+      </label>
+
+      <section id="approvals-box" class="group" aria-labelledby="h-approvals" hidden>
+        <h2 id="h-approvals">Onay bekliyor <span id="approval-count" class="count">0</span></h2>
+        <ul id="approvals" class="list"></ul>
       </section>
 
-      <section aria-labelledby="h-approvals" class="card">
-        <h2 id="h-approvals">Onay kuyruğu <span id="approval-count" class="count">0</span></h2>
-        <div id="approvals"><p class="empty">Bekleyen onay yok.</p></div>
+      <section class="group grow" aria-labelledby="h-runs">
+        <h2 id="h-runs">İşler <span id="scores" class="muted small"></span></h2>
+        <ul id="runs" class="list tree" role="tree"></ul>
       </section>
 
-      <section aria-labelledby="h-quota" class="card">
-        <h2 id="h-quota">Kota</h2>
+      <section class="group quota-box" aria-labelledby="h-quota">
+        <h2 id="h-quota">Kota <button id="q-refresh" class="ghost small" type="button">Yenile</button></h2>
         <div id="quota" class="quota"></div>
       </section>
     </aside>
 
     <main class="main">
-      <section aria-labelledby="h-new" class="card composer">
-        <h2 id="h-new">Yeni istek</h2>
-        <textarea id="c-prompt" rows="3" aria-label="İstek" placeholder="Ne yapılsın? (Ctrl+Enter ile gönder)"></textarea>
-        <div class="c-row">
-          <label>Klasör
-            <select id="c-folder"></select>
-          </label>
-          <input id="c-path" type="text" aria-label="Klasör yolu" placeholder="C:\klasör\yolu" hidden>
-          <label>Kim yapsın
-            <select id="c-target">
-              <option value="auto">Otomatik</option>
-              <option value="claude">claude</option>
-              <option value="claude2">claude2</option>
-              <option value="codex">codex</option>
-            </select>
-          </label>
-          <label class="check" title="Dosya yazan işler ayrı bir worktree'de çalışır, ana klasöre dokunmaz.">
-            <input id="c-writes" type="checkbox"> Dosya yazabilir
-          </label>
-          <button id="c-send" class="primary" type="button">Gönder</button>
+      <header class="top">
+        <div class="title">
+          <h1 id="title">Yeni istek</h1>
+          <span id="status" class="chip" hidden></span>
         </div>
-        <p id="c-info" class="muted" role="status"></p>
-      </section>
+        <div class="tools">
+          <button id="stop" class="danger small" type="button" hidden>Durdur</button>
+          <button id="more-toggle" class="ghost small" type="button" aria-expanded="false" aria-controls="more" hidden>Ayrıntılar</button>
+          <button id="theme" class="ghost small" type="button" aria-label="Temayı değiştir">Tema</button>
+        </div>
+      </header>
 
-      <section aria-labelledby="h-detail" class="card convo" id="detail-card">
-        <h2 id="h-detail">Konuşma</h2>
-        <p id="detail-empty" class="empty">Soldan bir iş seç ya da yukarıdan yeni istek yaz.</p>
-        <div id="detail" hidden>
-          <div id="chat" class="chat" tabindex="0" aria-label="Konuşma" aria-live="polite"></div>
-          <div class="reply">
-            <textarea id="r-prompt" rows="2" aria-label="Cevap yaz" placeholder="Cevap yaz (Ctrl+Enter ile gönder)" disabled></textarea>
-            <button id="r-send" class="primary" type="button" disabled>Cevapla</button>
-          </div>
-          <p id="r-info" class="muted" role="status"></p>
-          <details id="more">
-            <summary>Ayrıntılar</summary>
-            <div id="more-body"></div>
-          </details>
+      <p id="notice" class="notice" role="alert" hidden></p>
+
+      <div id="chat" class="chat" tabindex="0" aria-label="Konuşma" aria-live="polite">
+        <div id="welcome" class="welcome">
+          <h2>Ne yapılsın?</h2>
+          <p>İsteğini aşağıya yaz. Kim yapacağını boş bırakırsan iş uygun ajana gider.</p>
         </div>
-      </section>
+        <div id="thread" class="thread" hidden></div>
+      </div>
+
+      <div class="dock">
+        <section id="approval" class="approve" aria-label="Onay" hidden></section>
+        <form id="composer" class="composer" autocomplete="off">
+          <textarea id="c-prompt" rows="2" aria-label="İstek" placeholder="Ne yapılsın?"></textarea>
+          <div class="c-row">
+            <span id="c-new" class="c-new">
+              <label class="pick">Klasör
+                <select id="c-folder"></select>
+              </label>
+              <input id="c-path" type="text" aria-label="Klasör yolu" placeholder="C:\klasör\yolu" hidden>
+              <label class="pick">Kim
+                <select id="c-target">
+                  <option value="auto">Otomatik</option>
+                  <option value="claude">claude</option>
+                  <option value="claude2">claude2</option>
+                  <option value="codex">codex</option>
+                </select>
+              </label>
+              <label class="check" title="Dosya yazan işler ayrı bir worktree'de çalışır, ana klasöre dokunmaz.">
+                <input id="c-writes" type="checkbox"> Dosya yazabilir
+              </label>
+            </span>
+            <span id="c-ctx" class="muted small" hidden></span>
+            <span class="spacer"></span>
+            <kbd class="hint">Ctrl+Enter</kbd>
+            <button id="c-send" class="primary" type="submit">Gönder</button>
+          </div>
+        </form>
+        <p id="c-info" class="info" role="status"></p>
+      </div>
     </main>
+
+    <aside id="more" class="more" aria-label="Ayrıntılar" hidden>
+      <div class="more-head">
+        <h2>Ayrıntılar</h2>
+        <button id="more-close" class="ghost small" type="button" aria-label="Ayrıntıları kapat">Kapat</button>
+      </div>
+      <div id="more-body"></div>
+    </aside>
   </div>
 </body>
 </html>
