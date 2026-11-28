@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { agentOsHome } from '../scripts/hooks/state.mjs';
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 const SCHEMA = new URL('./schema.sql', import.meta.url);
 
 // node:sqlite is experimental in Node 22; keep its one-time warning off stderr.
@@ -65,4 +65,6 @@ function migrate(db) {
 const STEPS = {
   2: ['cwd TEXT', 'prompt TEXT', 'sandbox TEXT', 'pid INTEGER', 'exit_code INTEGER', 'created_at TEXT']
     .map((c) => `ALTER TABLE runs ADD COLUMN ${c}`),
+  3: [`CREATE TABLE IF NOT EXISTS run_embeddings (run_id TEXT NOT NULL, model TEXT NOT NULL, dim INTEGER NOT NULL,
+    vec BLOB NOT NULL, ts TEXT NOT NULL, PRIMARY KEY (run_id, model))`],
 };

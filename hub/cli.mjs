@@ -14,6 +14,8 @@ import { openDb, getMeta, setMeta } from './db.mjs';
 import { ingestSpool } from './ingest.mjs';
 import { collectTranscripts } from './collector.mjs';
 import { pollQuota, pruneEvents } from './quota-poll.mjs';
+import { similarRunsAsync } from './retrieval.mjs';
+import { embedPending } from './embed.mjs';
 
 const INGEST_MS = 5000;
 const SLOW_MS = 60000;
@@ -107,7 +109,9 @@ export function baseRoutes(db, { readQuota = readAllQuota, workers = null, onShu
         const runId = typeof body.run_id === 'string' && body.run_id.length <= 200 ? body.run_id : null;
         let quota = [];
         try { quota = readQuota(); } catch { /* unknown quota is handled by the router */ }
-        const decision = route(task, { quota });
+        let similarRuns = null;
+        try { similarRuns = await similarRunsAsync(db, task); } catch { /* retrieval is a hint, never a failure */ }
+        const decision = route(task, { quota, similarRuns });
         sendJson(res, 200, { ...decision, decision_id: recordDecision(db, task, decision, runId) });
       },
     },
@@ -165,6 +169,7 @@ export async function runForeground({ home = agentOsHome(), port = hubPort() } =
     try {
       pollQuota(db);
       await collectTranscripts(db);
+      await embedPending(db); // 0 and no error while Ollama is off
       if (Date.now() - Number(getMeta(db, 'prune:last') || 0) > PRUNE_MS) {
         pruneEvents(db);
         setMeta(db, 'prune:last', Date.now());

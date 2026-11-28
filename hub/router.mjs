@@ -3,6 +3,7 @@
 // Order: routing/rules.json, then the similar-work hook (Phase 6), then quota default.
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { decideFromSimilar, similarNote } from './retrieval.mjs';
 
 export const KINDS = ['architecture', 'plan_multi', 'code_scoped', 'review', 'research', 'content', 'browser', 'other'];
 export const TARGETS = ['interactive', 'claude', 'claude2', 'codex'];
@@ -131,11 +132,19 @@ function resolveTarget(rule, task, ctx, rules) {
   return out;
 }
 
-/** route(task, { quota: readAllQuota() rows, similar?: (task) => decision|null }) */
+/**
+ * route(task, { quota: readAllQuota() rows, similarRuns?: retrieval list, similar?: (task) => decision|null })
+ * similarRuns comes from hub/retrieval.mjs (precomputed, so this stays sync and pure).
+ */
 export function route(input, ctx = {}) {
   const rules = ctx.rules || loadRules();
   const task = normalizeTask(input);
+  const near = Array.isArray(ctx.similarRuns) ? ctx.similarRuns : null;
   let rule = rules.rules.find((r) => matches(r.when, task));
+  if (!rule && near) {
+    const hit = decideFromSimilar(near, rules.retrieval);
+    if (hit && TARGETS.includes(hit.target)) rule = { ...hit, id: 'similar' };
+  }
   if (!rule && typeof ctx.similar === 'function') {
     const hit = ctx.similar(task);
     if (hit && TARGETS.includes(hit.target)) rule = { ...hit, id: 'similar', reason: hit.reason || 'benzer eski iş' };
@@ -150,8 +159,10 @@ export function route(input, ctx = {}) {
     risk,
     approval: risk.length > 0,
     rule_id: rule.id,
-    reason: [rule.reason, ...resolved.notes].join('; '),
+    reason: [rule.reason, ...resolved.notes, ['default', 'similar'].includes(rule.id) ? similarNote(near) : null]
+      .filter(Boolean).join('; '),
   };
+  if (near) decision.similar_runs = near.map(({ id, text, target, score }) => ({ id, text, target, score }));
   if (decision.target === 'codex') {
     decision.sandbox = rule.sandbox || (task.writes === 'none' ? 'read-only' : 'workspace-write');
   } else if (rule.sandbox) decision.sandbox = rule.sandbox;

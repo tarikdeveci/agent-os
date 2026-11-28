@@ -87,3 +87,19 @@ test('cli: exit 1 when gold accuracy drops, --accept stores the lower score', ()
     assert.equal(spawnSync(process.execPath, [cli, '--dir', dir], { env }).status, 0);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('retrievalPredict leaves the row out of its own neighbours and compareLines shows both runs', async () => {
+  const { openDb } = await import('../hub/db.mjs');
+  const { retrievalPredict, compareLines } = await import('../evals/routing/run.mjs');
+  const db = await openDb(':memory:');
+  const ins = db.prepare(`INSERT INTO runs (id, source, method, target, status, task, score) VALUES (?, 'hub', 'worker', 'codex', 'done', ?, ?)`);
+  for (const i of [1, 2, 3, 4]) ins.run(`hub-${i}`, 'modül tara ve bulgu çıkar', 5);
+  const predict = retrievalPredict(db);
+  const d = predict({ kind: 'other', text: 'modül tara' }, { id: 'hub-1', text: 'modül tara' });
+  assert.deepEqual([d.target, d.rule_id], ['codex', 'similar']);
+  assert.ok(!d.similar_runs.some((r) => r.id === 'hub-1'));
+  db.close();
+  const off = { gold: { target: { acc: 0.5 }, model: { acc: 1 }, method: { acc: null } } };
+  const on = { gold: { target: { acc: 0.75 }, model: { acc: 1 }, method: { acc: null } } };
+  assert.match(compareLines(off, on), /gold\s+%50 %100\s+-\s+\|\s+%75 %100\s+-/);
+});

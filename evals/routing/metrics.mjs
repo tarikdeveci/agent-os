@@ -37,7 +37,7 @@ export function evaluate(rows, predict, weights = {}) {
   for (const e of TARGET_CLASSES) res.confusion[e] = Object.fromEntries(TARGET_CLASSES.map((p) => [p, 0]));
   for (const row of rows) {
     let d;
-    try { d = predict(row.task); } catch (err) {
+    try { d = predict(row.task, row); } catch (err) {
       res.errors.push({ id: row.id, error: String(err?.message || err) });
       continue;
     }

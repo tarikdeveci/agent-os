@@ -33,7 +33,7 @@ test('reopening keeps data and does not reset the version', async () => {
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-test('a v1 database is upgraded to v2 with worker columns', async () => {
+test('a v1 database is upgraded to the current version with worker columns and the vector table', async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), 'agent-os-db-'));
   try {
     const db = await openDb(dbPath(home));
@@ -43,7 +43,8 @@ test('a v1 database is upgraded to v2 with worker columns', async () => {
     const again = await openDb(dbPath(home));
     const cols = again.prepare('PRAGMA table_info(runs)').all().map((r) => r.name);
     assert.ok(['cwd', 'prompt', 'pid', 'created_at'].every((c) => cols.includes(c)));
-    assert.equal(Number(getMeta(again, 'schema_version')), 2);
+    assert.equal(Number(getMeta(again, 'schema_version')), SCHEMA_VERSION);
+    assert.ok(again.prepare("SELECT name FROM sqlite_master WHERE name = 'run_embeddings'").get());
     again.close();
   } finally { rmSync(home, { recursive: true, force: true }); }
 });

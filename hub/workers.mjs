@@ -8,6 +8,7 @@ import readline from 'node:readline';
 import { randomBytes } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { route, normalizeTask, recordDecision } from './router.mjs';
+import { similarRuns } from './retrieval.mjs';
 import { addWorktree } from './worktree.mjs';
 import { readAllQuota } from '../scripts/quota.mjs';
 
@@ -113,7 +114,9 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
     const task = normalizeTask({ ...raw, text: clip(raw.text ?? prompt, 2000) });
     let quota = [];
     try { quota = readQuota(); } catch { /* router treats it as unknown */ }
-    const decision = route(task, { quota });
+    let near = null;
+    try { near = similarRuns(db, task); } catch { /* retrieval is a hint, never a failure */ }
+    const decision = route(task, { quota, similarRuns: near });
     if (decision.target === 'interactive') {
       return { run_id: null, status: 'interactive', decision, decision_id: recordDecision(db, task, decision) };
     }
