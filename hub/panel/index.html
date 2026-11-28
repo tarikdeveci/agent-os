@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>agent-os panel</title>
+  <link rel="stylesheet" href="/panel/style.css">
+  <script src="/panel/app.js" defer></script>
+</head>
+<body>
+  <header class="bar">
+    <h1>agent-os</h1>
+    <label class="filter">Proje
+      <select id="project"><option value="">Hepsi</option></select>
+    </label>
+    <span id="conn" class="conn" role="status">bağlanıyor</span>
+    <button id="theme" type="button" aria-label="Temayı değiştir">Tema</button>
+  </header>
+
+  <p id="notice" class="notice" hidden></p>
+
+  <main class="grid">
+    <section aria-labelledby="h-quota" class="card">
+      <h2 id="h-quota">Kota</h2>
+      <div id="quota" class="quota"></div>
+    </section>
+
+    <section aria-labelledby="h-approvals" class="card">
+      <h2 id="h-approvals">Onay kuyruğu <span id="approval-count" class="count">0</span></h2>
+      <div id="approvals"><p class="empty">Bekleyen onay yok.</p></div>
+    </section>
+
+    <section aria-labelledby="h-runs" class="card wide">
+      <h2 id="h-runs">İşler</h2>
+      <ul id="runs" class="tree" role="tree"></ul>
+    </section>
+
+    <aside aria-labelledby="h-detail" class="card wide" id="detail-card" hidden>
+      <h2 id="h-detail">İş detayı</h2>
+      <div id="detail"></div>
+    </aside>
+  </main>
+</body>
+</html>

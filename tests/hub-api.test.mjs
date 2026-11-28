@@ -6,8 +6,10 @@ import path from 'node:path';
 import { createHub, ensureToken } from '../hub/server.mjs';
 import { openDb } from '../hub/db.mjs';
 import { baseRoutes, panelUrl } from '../hub/cli.mjs';
-import { createStream } from '../hub/api.mjs';
+import { createStream, diffStat } from '../hub/api.mjs';
 import { ingestSpool } from '../hub/ingest.mjs';
+import { worktreeDir } from '../hub/worktree.mjs';
+import { execFileSync } from 'node:child_process';
 
 const tmp = () => mkdtempSync(path.join(os.tmpdir(), 'agent-os-api-'));
 
@@ -139,6 +141,43 @@ test('stream: an ingested event, a run status change and a quota change reach th
   for (let i = 0; i < 50 && stream.clients(); i++) await new Promise((res) => setTimeout(res, 20));
   assert.equal(stream.clients(), 0);
 }));
+
+test('panel files load without the token, with a strict CSP', () => withApi(async ({ port }) => {
+  for (const [p, type] of [['/', 'text/html'], ['/panel/app.js', 'text/javascript'], ['/panel/style.css', 'text/css']]) {
+    const r = await fetch(`http://127.0.0.1:${port}${p}`);
+    assert.equal(r.status, 200, p);
+    assert.equal(r.headers.get('content-type'), `${type}; charset=utf-8`);
+    assert.match(r.headers.get('content-security-policy'), /default-src 'none'; script-src 'self'/);
+    assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
+    const body = await r.text();
+    assert.equal(/[0-9a-f]{64}/.test(body), false, `${p} holds no token`);
+  }
+  const js = await (await fetch(`http://127.0.0.1:${port}/panel/app.js`)).text();
+  assert.equal(/innerHTML|outerHTML|insertAdjacentHTML|eval\(/.test(js), false, 'panel builds DOM with textContent only');
+  assert.equal(/\bstyle: /.test(js), false, 'no style attributes: the CSP blocks them');
+  assert.equal((await fetch(`http://127.0.0.1:${port}/panel/yok.js`)).status, 401, 'only the three panel files skip auth');
+}));
+
+test('diffStat reports changed and untracked files in a run worktree', () => {
+  const home = tmp();
+  try {
+    assert.equal(diffStat(home, { id: 'r1', branch: null }), null);
+    assert.equal(diffStat(home, { id: 'r1', branch: 'agent-os/run-r1' }), null);
+    const dir = worktreeDir(home, 'r1');
+    mkdirSync(dir, { recursive: true });
+    const git = (...a) => execFileSync('git', ['-C', dir, ...a], { stdio: 'ignore' });
+    git('init', '-q');
+    git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init');
+    writeFileSync(path.join(dir, 'a.txt'), 'x\n');
+    git('add', 'a.txt');
+    git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'a');
+    writeFileSync(path.join(dir, 'a.txt'), 'y\n');
+    writeFileSync(path.join(dir, 'b.txt'), 'new\n');
+    const d = diffStat(home, { id: 'r1', branch: 'agent-os/run-r1' });
+    assert.match(d.stat, /a\.txt/);
+    assert.deepEqual(d.untracked, ['b.txt']);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
 
 test('panelUrl keeps the token in the fragment', () => {
   const u = new URL(panelUrl(7077, 'ab'.repeat(32)));

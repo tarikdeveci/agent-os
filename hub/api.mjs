@@ -1,8 +1,15 @@
 // Panel API under /api: filtered runs, run detail, quota, approvals, run actions and a live SSE stream.
 // Every route needs the bearer token. The panel reads the stream with fetch(), so the token stays in
 // a header and never lands in a URL.
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { sendJson, readJson } from './server.mjs';
 import { readAllQuota } from '../scripts/quota.mjs';
+import { worktreeDir } from './worktree.mjs';
+
+const PANEL_DIR = fileURLToPath(new URL('./panel/', import.meta.url));
 
 export const STATUSES = ['queued', 'awaiting_approval', 'running', 'done', 'failed', 'stopped'];
 const ACTIVE = ['queued', 'awaiting_approval', 'running'];
@@ -36,7 +43,19 @@ export function listRuns(db, q) {
   return db.prepare(sql).all(...args, limit);
 }
 
-export function runDetail(db, id) {
+/** Changed files in a writing worker's worktree: diff --stat against HEAD plus untracked files. */
+export function diffStat(home, run) {
+  if (!home || !run.branch) return null;
+  const dir = worktreeDir(home, run.id);
+  if (!fs.existsSync(dir)) return null;
+  const git = (args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true, timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+  try {
+    const untracked = git(['ls-files', '--others', '--exclude-standard']).split('\n').filter(Boolean).slice(0, 100);
+    return { stat: clip(git(['diff', '--stat', 'HEAD']).trim(), 8000), untracked };
+  } catch { return null; }
+}
+
+export function runDetail(db, id, home = null) {
   const run = db.prepare('SELECT * FROM runs WHERE id = ?').get(id);
   if (!run) return null;
   const events = db.prepare(`SELECT id, ts, account, event, data FROM events
@@ -47,7 +66,7 @@ export function runDetail(db, id) {
     .get(id) ?? null;
   const approvals = db.prepare('SELECT id, risk, status, note, created_at, decided_at FROM approvals WHERE run_id = ? ORDER BY id').all(id);
   const children = db.prepare(`SELECT ${LIST_COLS} FROM runs WHERE parent_id = ? ORDER BY started_at`).all(id);
-  return { run: { ...run, prompt: clip(run.prompt, 20000) }, events, route, approvals, children, transcript: run.transcript, branch: run.branch };
+  return { run: { ...run, prompt: clip(run.prompt, 20000) }, events, route, approvals, children, transcript: run.transcript, branch: run.branch, diff: diffStat(home, run) };
 }
 
 export function pendingApprovals(db) {
@@ -145,7 +164,25 @@ export function createStream(db, { intervalMs = 1000, pingMs = 15000 } = {}) {
   };
 }
 
-export function apiRoutes(db, { readQuota = readAllQuota, workers = null, stream = null } = {}) {
+const STATIC = { '/': ['index.html', 'text/html'], '/panel/app.js': ['app.js', 'text/javascript'], '/panel/style.css': ['style.css', 'text/css'] };
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/** The panel's static files. They hold no data, so they load without the token; the API calls need it. */
+export function panelRoutes(dir = PANEL_DIR) {
+  return Object.entries(STATIC).map(([p, [file, type]]) => ({
+    method: 'GET',
+    path: p,
+    auth: false,
+    handler: (req, res) => {
+      let body;
+      try { body = fs.readFileSync(path.join(dir, file)); } catch { return sendJson(res, 404, { error: 'panel not found' }); }
+      res.writeHead(200, { 'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-store', 'content-security-policy': CSP, 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' });
+      res.end(body);
+    },
+  }));
+}
+
+export function apiRoutes(db, { readQuota = readAllQuota, workers = null, stream = null, home = null } = {}) {
   const needWorkers = (res) => {
     if (workers) return false;
     sendJson(res, 503, { error: 'workers are not running' });
@@ -157,7 +194,7 @@ export function apiRoutes(db, { readQuota = readAllQuota, workers = null, stream
       method: 'GET',
       path: new RegExp(`^/api/runs/${RUN_ID}$`),
       handler: (req, res, m) => {
-        const d = runDetail(db, m[1]);
+        const d = runDetail(db, m[1], home);
         sendJson(res, d ? 200 : 404, d ?? { error: 'run not found' });
       },
     },
@@ -201,5 +238,6 @@ export function apiRoutes(db, { readQuota = readAllQuota, workers = null, stream
       },
     },
     ...(stream ? [{ method: 'GET', path: '/api/stream', handler: (req, res) => stream.attach(req, res) }] : []),
+    ...panelRoutes(),
   ];
 }

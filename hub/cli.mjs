@@ -93,10 +93,10 @@ function workerRoutes(db, workers, onShutdown) {
   ];
 }
 
-export function baseRoutes(db, { readQuota = readAllQuota, workers = null, onShutdown = null, stream = null } = {}) {
+export function baseRoutes(db, { readQuota = readAllQuota, workers = null, onShutdown = null, stream = null, home = null } = {}) {
   return [
     ...(workers ? workerRoutes(db, workers, onShutdown) : []),
-    ...apiRoutes(db, { readQuota, workers, stream }),
+    ...apiRoutes(db, { readQuota, workers, stream, home }),
     {
       method: 'POST',
       path: '/route',
@@ -191,7 +191,7 @@ export async function runForeground({ home = agentOsHome(), port = hubPort() } =
     stream.close();
     hub.close().finally(() => { db.close(); process.exit(0); });
   };
-  const hub = createHub({ home, port, routes: baseRoutes(db, { workers, onShutdown: shutdown, stream }) });
+  const hub = createHub({ home, port, routes: baseRoutes(db, { workers, onShutdown: shutdown, stream, home }) });
   const bound = await hub.listen();
   const file = pidPath(home);
   fs.writeFileSync(file, JSON.stringify({ pid: process.pid, port: bound, started_at: new Date().toISOString() }));
