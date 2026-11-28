@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // npm run eval:routing [-- --json] [--accept] [--dir <sets dir>]
-// Scores routing/rules.json against gold.jsonl and weak.jsonl. Quota is fixed (empty) so results
+// Scores routing/rules.json against gold.jsonl, gold.local.jsonl (reviewed real sessions, not in git)
+// and weak.jsonl. Quota is fixed (empty) so results
 // do not depend on live usage. Exit 1 when gold accuracy drops below the previous run; the previous
 // run lives in ~/.agent-os/eval/routing-last.json (never in the repo). --accept stores a lower score.
 import fs from 'node:fs';
@@ -8,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { route, loadRules } from '../../hub/router.mjs';
-import { readJsonl, evaluate, regressions, formatReport } from './metrics.mjs';
+import { readJsonl, evaluate, regressions, formatReport, fieldFill, formatFill } from './metrics.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -26,11 +27,12 @@ function parseArgs(argv) {
 export function runEval({ dir = HERE, rules = loadRules(), predict } = {}) {
   const decide = predict || ((task) => route(task, { quota: [], rules }));
   const sets = {};
-  for (const name of ['gold', 'weak']) {
+  for (const name of ['gold', 'gold.local', 'weak']) {
     const file = path.join(dir, `${name}.jsonl`);
     if (!fs.existsSync(file)) continue;
     const { rows, bad } = readJsonl(file);
     sets[name] = { ...evaluate(rows, decide, rules.cost_weights), bad };
+    if (name !== 'gold') sets[name].fill = fieldFill(rows);
   }
   return sets;
 }
@@ -55,6 +57,7 @@ async function main() {
     for (const [name, res] of Object.entries(sets)) {
       console.log(formatReport(name, res));
       if (res.bad) console.log(`  ${res.bad} bozuk satır atlandı`);
+      if (res.fill?.n) console.log(formatFill(name, res.fill));
     }
     for (const r of drop) console.log(`UYARI: altın sette ${r.field} isabeti %${(r.was * 100).toFixed(0)} -> %${(r.now * 100).toFixed(0)}`);
     if (drop.length && args.accept) console.log('--accept: yeni skor kaydedildi');

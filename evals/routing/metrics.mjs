@@ -88,3 +88,28 @@ export function formatReport(name, res) {
   for (const e of res.errors.slice(0, 10)) out.push(`  hata ${e.id}: ${e.error}`);
   return out.join('\n');
 }
+
+export const FILL_FIELDS = ['kind', 'writes', 'needs_browser', 'independent_tasks'];
+
+/** Field-filling quality: the automatically filled task (task_auto) against the reviewed task fields. */
+export function fieldFill(rows) {
+  const res = { n: 0 };
+  for (const f of FILL_FIELDS) res[f] = { hit: 0, n: 0 };
+  for (const row of rows) {
+    if (!row.task_auto || !row.task) continue;
+    res.n++;
+    for (const f of FILL_FIELDS) {
+      if (!(f in row.task) && !(f in row.task_auto)) continue;
+      res[f].n++;
+      if ((row.task_auto[f] ?? null) === (row.task[f] ?? null)) res[f].hit++;
+    }
+  }
+  for (const f of FILL_FIELDS) res[f].acc = acc(res[f]);
+  return res;
+}
+
+export function formatFill(name, res) {
+  const out = [`${name} alan doldurma: ${res.n} örnek`];
+  for (const f of FILL_FIELDS) if (res[f].n) out.push(`  ${f.padEnd(18)} ${pct(res[f].acc)}  (${res[f].hit}/${res[f].n})`);
+  return out.join('\n');
+}
