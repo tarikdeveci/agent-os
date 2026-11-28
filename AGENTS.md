@@ -6,6 +6,9 @@ This repository is the **single source of truth** for a fleet of specialized sub
 - Agents are authored in `agents/<domain>/<name>.md` (Markdown + YAML frontmatter). That is the only place to edit an agent's behavior.
 - After changing any `agents/**.md`, run `npm run build` to re-render `dist/codex/*.toml` and validate (it fails on duplicate names / missing required fields), then `npm run sync` to reinstall globally.
 - Never hand-edit files in `dist/` or in the installed `~/.claude/agents` / `~/.codex/agents` directories — they are generated and carry an `agent-os: managed file` marker.
+- Global instructions live in `context/` (`core.md`, `claude.md`, `codex.md`, `skills/<name>/SKILL.md`). Edit there, never in `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` or `~/.claude/skills/`; preview with `npm run sync:context` and write only after the user approves the diff (`-- --yes`).
+- Hook and statusline code lives in `scripts/hooks/`; installing it into the Claude settings files (`npm run sync:hooks -- --yes`) also needs the user's approval of the diff.
+- Run `npm test` after any change to `scripts/` or `context/`.
 - Keep the repo clean: no scratch scripts, backups, or temp output committed.
 
 ## The roster you can route work to

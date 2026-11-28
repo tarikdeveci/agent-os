@@ -66,7 +66,7 @@ The point: **give every piece of work to the specialist built for it.** Faster, 
 
 ## Install
 
-**Prerequisites:** Node ≥ 18. (Claude Code and/or Codex installed.)
+**Prerequisites:** Node ≥ 22.15 (needed for `zlib.zstdDecompressSync`). Claude Code and/or Codex installed.
 
 ```bash
 npm run deploy
@@ -81,9 +81,41 @@ npm run sync:claude  # Claude Code only
 npm run sync:codex   # Codex only
 npm run sync:dry     # show what would change, write nothing
 npm run list         # print the roster + Claude→Codex name mapping
+npm run sync:context # diff global CLAUDE.md / AGENTS.md / skills against context/, write nothing
+npm run sync:hooks   # diff hook + statusline entries in both Claude accounts, write nothing
+npm run skills       # read-only table: token cost of every installed skill description
+npm run quota        # 5h / 7d usage for claude, claude2 and codex
+npm test             # node:test suite in tests/
 ```
 
 `sync` only ever removes files it previously wrote (they carry an `agent-os: managed file` marker), so your hand-made agents in the same directories are never touched.
+
+---
+
+## Global instructions, hooks and quota
+
+### Context sync (`context/` → global instruction files)
+`context/core.md` is shared text, `context/claude.md` and `context/codex.md` are per-tool additions, and `context/skills/<name>/SKILL.md` holds details that should load only on demand. `npm run sync:context` renders them and shows a diff against:
+
+- `~/.claude/CLAUDE.md` (core + claude)
+- `~/.codex/AGENTS.md` (core + codex)
+- `~/.claude/skills/<name>/SKILL.md`
+
+Nothing is written without `-- --yes`. A live file without the `agent-os: managed file` marker is refused unless you also pass `--adopt`. Edit `context/`, never the live files.
+
+### Hooks and statusline (`scripts/hooks/`)
+`npm run sync:hooks -- --yes` adds these entries to `~/.claude/settings.json` and `~/.claude-hesap2/settings.json`, keeping every existing hook:
+
+| Entry | Script | What it does |
+|-------|--------|--------------|
+| `SubagentStart`, `SubagentStop`, `Stop`, `StopFailure` | `events.mjs` | appends events to `~/.agent-os/spool/events-YYYY-MM-DD.jsonl`, tracks running subagents in `~/.agent-os/state/` |
+| `PreToolUse` (Agent) | `policy-agent.mjs` → `policy.mjs` | denies a 3rd concurrent Claude subagent, Opus without `[opus-onayli]` in the prompt, a missing model on agents with no fixed one, and risky work without `[onayli]` |
+| `statusLine` | `statusline.mjs` | prints a short line and records the account's rate-limit percentages to `~/.agent-os/quota/<account>.json` |
+
+Every hook fails open: an error means allow, exit 0, nothing on stdout. `AGENT_OS_TARGET_HOME` points both sync commands at another home directory (used by the tests).
+
+### Quota
+`npm run quota` reads the statusline files for `claude` and `claude2` and the newest `~/.codex/sessions/**/rollout-*.jsonl.zst` for Codex. A Claude row stays `bilinmiyor` until that account has run an interactive CLI session with the statusline installed; old data is marked `eski veri`.
 
 ---
 
@@ -158,7 +190,10 @@ Frontmatter keys:
 ## Repo layout
 ```
 agents/<domain>/*.md   source of truth (one file per agent)
-scripts/               build.mjs · sync.mjs · cli.mjs · lib.mjs
+context/               source for global CLAUDE.md / AGENTS.md and on-demand skills
+scripts/               build · sync · sync-context · sync-hooks · skills-inventory · quota · cli · lib
+scripts/hooks/         Claude Code hooks and statusline (events, policy, state, statusline)
+tests/                 node:test suite (npm test)
 dist/codex/*.toml      generated Codex agents (committed)
 dist/registry.json     generated roster
 skill/SKILL.md         optional /agent-os router skill for Claude Code
