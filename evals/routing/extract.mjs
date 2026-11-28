@@ -36,7 +36,7 @@ export function maskText(s, names = []) {
   let t = String(s ?? '')
     .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, '<email>')
     .replace(/\b(sk-[\w-]{10,}|gh[pousr]_\w{20,}|[A-Fa-f0-9]{32,}|[A-Za-z0-9+/_-]{40,}={0,2})/g, '<token>')
-    .replace(/\+?\d[\d\s-]{9,}\d/g, '<tel>')
+    .replace(/\+?\(?\d[\d\s()-]{8,}\d/g, '<tel>')
     .replace(/([A-Za-z]:[\\/]+Users[\\/]+|\/Users\/|\/home\/)[^\\/\s"']+/gi, '$1<user>')
     // pasted chat logs name third parties: "[10:53, 27.11.2026] Name Surname: ..."
     .replace(/\[\d{1,2}:\d{2}, \d{1,2}[./]\d{1,2}[./]\d{2,4}\] [^:\n\]]{1,40}:/g, '[<zaman>] <kişi>:');
@@ -117,7 +117,7 @@ export function extractCandidates(db, { limit = 50, skip = new Set(), names = pe
       task: { ...auto, text },
       task_auto: auto,
       expect: observedLabel({ id: r.id, model, subagents }),
-      observed: { account: r.account, model: modelFamily(model), subagents, project: r.project, started_at: r.started_at },
+      observed: { account: r.account, model: modelFamily(model), subagents, project: r.project ? maskText(r.project, names) : null, started_at: r.started_at },
     });
   }
   return out;

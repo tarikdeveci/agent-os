@@ -38,7 +38,9 @@ export function evaluate(rows, predict, weights = {}) {
   for (const row of rows) {
     let d;
     try { d = predict(row.task, row); } catch (err) {
+      // An error is a wrong answer on every labelled field, not a row that vanishes from the score.
       res.errors.push({ id: row.id, error: String(err?.message || err) });
+      for (const f of FIELDS) if (f in row.expect) res[f].n++;
       continue;
     }
     const got = { target: targetClass(d.target), model: d.model ?? null, method: d.method, approval: Boolean(d.approval) };

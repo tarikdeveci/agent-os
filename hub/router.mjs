@@ -150,7 +150,9 @@ export function route(input, ctx = {}) {
     if (hit && TARGETS.includes(hit.target)) rule = { ...hit, id: 'similar', reason: hit.reason || 'benzer eski iş' };
   }
   if (!rule) rule = rules.default;
-  const resolved = rule.id === 'similar' ? { target: rule.target, model: rule.model ?? null, notes: [] } : resolveTarget(rule, task, ctx, rules);
+  // Neighbours name a kind of target; the account still follows live quota like any rule.
+  const abstract = rule.id === 'similar' && rule.target === 'claude2' ? { ...rule, target: 'claude' } : rule;
+  const resolved = resolveTarget(abstract, task, ctx, rules);
   const risk = riskOf(task, rules);
   const decision = {
     target: resolved.target,

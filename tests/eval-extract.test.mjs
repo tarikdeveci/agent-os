@@ -21,6 +21,8 @@ test('maskText hides e-mails, tokens, phones, home-dir user names and given name
 test('maskText also catches ASCII spellings of names and speakers in pasted chat logs', () => {
   const s = maskText('[10:53, 27.11.2026] Deniz Kaya: Isik gunaydin [9:01, 1/2/26] Can: tamam', ['Işık']);
   assert.equal(s, '[<zaman>] <kişi>: <isim> gunaydin [<zaman>] <kişi>: tamam');
+  assert.equal(maskText('Tel: +90 (532) 123 45 67'), 'Tel: <tel>');
+  assert.equal(maskText('tarih 27.11.2026, 3 dosya'), 'tarih 27.11.2026, 3 dosya', 'dates and small numbers stay');
 });
 
 test('guessTask fills kind, writes and the kind specific fields', () => {
@@ -49,7 +51,8 @@ test('extractCandidates reads collector sessions, skips known ids, masks text an
   ins.run('cs:e', 'collector', 'session', 'claude', null, 'araştır: sqlite wal ', null, '2026-11-28T06:00:00Z');
   ins.run('hub-1', 'hub', 'worker', 'claude', 'sonnet', 'not a session', null, '2026-11-28T11:00:00Z');
   for (const i of [1, 2, 3]) ins.run(`sa:a:${i}`, 'collector', 'subagent', 'claude', 'sonnet', 'child', 'cs:a', '2026-11-28T10:01:00Z');
-  const rows = extractCandidates(db, { skip: new Set(['cs:c']), names: [], facts: () => ({ model: null, subagents: 0 }) });
+  db.prepare("UPDATE runs SET project = 'Ayse-Yilmaz' WHERE id = 'cs:b'").run();
+  const rows = extractCandidates(db, { skip: new Set(['cs:c']), names: ['Ayşe'], facts: () => ({ model: null, subagents: 0 }) });
   db.close();
   assert.deepEqual(rows.map((r) => r.id), ['cs:a', 'cs:b']);
   const [a, b] = rows;
@@ -61,6 +64,7 @@ test('extractCandidates reads collector sessions, skips known ids, masks text an
   assert.equal(a.task_auto.kind, 'code_scoped');
   assert.equal(b.task.kind, 'research');
   assert.equal(b.observed.account, 'claude2');
+  assert.equal(b.observed.project, '<isim>-Yilmaz', 'the project name is masked too');
 });
 
 test('promote moves reviewed rows to gold.local.jsonl and keeps the rest in weak.jsonl', () => {

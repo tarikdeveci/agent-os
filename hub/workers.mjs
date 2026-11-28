@@ -68,7 +68,8 @@ export function workerCommand(run, { env = process.env, home = os.homedir() } = 
   const args = ['-p', '--output-format', 'stream-json', '--verbose'];
   if (run.model) args.push('--model', run.model);
   if (run.sandbox === 'workspace-write') args.push('--permission-mode', 'acceptEdits');
-  else args.push('--disallowedTools', 'Edit', 'Write', 'NotebookEdit');
+  // A shell can write files too, so a read-only worker gets none.
+  else args.push('--disallowedTools', 'Edit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell');
   return { cmd: claudeBin(env, home), args };
 }
 
@@ -76,6 +77,17 @@ function killTree(pid) {
   if (!pid) return;
   if (process.platform === 'win32') spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)], { windowsHide: true, stdio: 'ignore' });
   else { try { process.kill(pid, 'SIGTERM'); } catch { /* gone */ } }
+}
+
+/** True when pid is alive and is a claude or codex executable. */
+export function isWorkerPid(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  if (process.platform === 'win32') {
+    const r = spawnSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true });
+    return /^"(claude|codex)(\.exe)?"/im.test(r.stdout || '');
+  }
+  const r = spawnSync('ps', ['-p', String(pid), '-o', 'comm='], { encoding: 'utf8' });
+  return /(^|\/)(claude|codex)$/m.test((r.stdout || '').trim());
 }
 
 const sessionOf = (o) => (o && (typeof o.session_id === 'string' ? o.session_id : typeof o.thread_id === 'string' ? o.thread_id : null));
@@ -87,7 +99,7 @@ function summaryOf(o) {
   return null;
 }
 
-export function createWorkers({ db, home, readQuota = readAllQuota, commandFor = workerCommand, limits = LIMITS, env = process.env, userHome = os.homedir() }) {
+export function createWorkers({ db, home, readQuota = readAllQuota, commandFor = workerCommand, limits = LIMITS, env = process.env, userHome = os.homedir(), isWorker = isWorkerPid }) {
   const procs = new Map();
   const st = {
     insertRun: db.prepare(`INSERT INTO runs (id, source, account, target, model, method, status, reason, project, task, cwd, prompt, sandbox, created_at)
@@ -197,6 +209,10 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
     if (run.status !== 'awaiting_approval') return { ok: false, error: `run is ${run.status}` };
     tx(() => {
       st.decide.run(approved ? 'approved' : 'rejected', clip(note, 500), iso(), runId);
+      // "Düzelt": the approver's note is part of the job, so the worker must see it.
+      if (approved && typeof note === 'string' && note.trim()) {
+        db.prepare('UPDATE runs SET prompt = ? WHERE id = ?').run(`${run.prompt}\n\nOnaylayanın notu (uy): ${clip(note.trim(), 500)}`, runId);
+      }
       if (approved) st.setStatus.run('queued', runId);
       else st.end.run('stopped', null, 'onay reddedildi', iso(), runId);
     });
@@ -221,12 +237,18 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
     return { ok: true, status: 'stopped' };
   }
 
-  // A previous hub process cannot be followed any more: its children are not ours.
+  // A previous hub process cannot be followed any more. A worker it left alive would keep
+  // writing outside our limits, so it is killed, but only if the pid still is a claude/codex
+  // process (pids get reused).
   function recover() {
-    const n = db.prepare(`UPDATE runs SET status = 'failed', ended_at = ?, summary = 'hub yeniden basladi, surec takip edilemedi'
-      WHERE source = 'hub' AND status = 'running'`).run(iso()).changes;
+    const rows = db.prepare("SELECT id, pid FROM runs WHERE source = 'hub' AND status = 'running'").all();
+    const fail = db.prepare("UPDATE runs SET status = 'failed', ended_at = ?, summary = ? WHERE id = ?");
+    for (const r of rows) {
+      const killed = r.pid && isWorker(r.pid) ? (killTree(r.pid), true) : false;
+      fail.run(iso(), killed ? 'hub yeniden basladi, kalan surec durduruldu' : 'hub yeniden basladi, surec takip edilemedi', r.id);
+    }
     pump();
-    return n;
+    return rows.length;
   }
 
   function shutdown() {

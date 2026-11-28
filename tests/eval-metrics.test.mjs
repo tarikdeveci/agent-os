@@ -36,7 +36,8 @@ test('evaluate scores each field, folds claude2 into claude, fills the confusion
 test('a throwing predict is an error, not a crash', () => {
   const res = evaluate([row('x', 'bad', { target: 'codex' })], () => { throw new TypeError('kind'); }, W);
   assert.deepEqual(res.errors, [{ id: 'x', error: 'kind' }]);
-  assert.equal(res.target.acc, null);
+  assert.equal(res.target.acc, 0, 'an error counts as a miss');
+  assert.equal(res.model.n, 0, 'unlabelled fields stay unscored');
 });
 
 test('costOf, targetClass and regressions', () => {

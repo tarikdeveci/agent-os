@@ -62,22 +62,26 @@ test('scoreRuns writes the score and an event, skips bad answers, and stops at t
   const res = scoreRuns(db, { settings, grade, rubric: 'R', now: NOW, rand: () => 0 });
   assert.equal(res.length, 2);
   assert.deepEqual(res.map((r) => r.score ?? r.error), [5, 'cevap biçimi tanınmadı']);
-  assert.equal(scoredToday(db, NOW), 1);
-  const again = scoreRuns(db, { settings, grade, rubric: 'R', now: NOW, rand: () => 0 });
-  assert.deepEqual(again.map((r) => r.score), [2]);
-  assert.equal(scoredToday(db, NOW), 2);
+  assert.equal(scoredToday(db, NOW), 2, 'the failed call spent quota too');
   assert.deepEqual(scoreRuns(db, { settings, grade: () => { throw new Error('çağrılmamalı'); }, rubric: 'R', now: NOW, rand: () => 0 }), []);
+  const tomorrow = NOW + 24 * 3600000;
+  const again = scoreRuns(db, { settings, grade, rubric: 'R', now: tomorrow, rand: () => 0 });
+  assert.equal(again[0].id, res[1].id, 'the run whose answer was unreadable is tried again');
+  assert.equal(again[0].score, 2);
   const ev = db.prepare("SELECT run_id, data FROM events WHERE event = 'Score' ORDER BY id").all();
   assert.equal(JSON.parse(ev[0].data).reason, 'tam');
   assert.equal(db.prepare('SELECT score FROM runs WHERE id = ?').get(ev[0].run_id).score, 5);
-  assert.equal(scoredToday(db, NOW + 24 * 3600000), 0, 'the cap resets at UTC midnight');
+  assert.equal(scoredToday(db, tomorrow), 2);
+  assert.equal(scoredToday(db, NOW + 48 * 3600000), 0, 'the cap resets at UTC midnight');
   db.close();
 });
 
-test('a grader failure is reported per run, nothing is written', async () => {
+test('a grader failure is reported per run, counted against the cap, and the run stays unscored', async () => {
   const db = await seed(1);
   const res = scoreRuns(db, { settings: { score_share: 1, max_daily_scores: 5 }, grade: () => { throw new Error('kota bitti'); }, rubric: 'R', now: NOW, rand: () => 0 });
   assert.deepEqual(res, [{ id: 'hub-0', error: 'kota bitti' }]);
-  assert.equal(scoredToday(db, NOW), 0);
+  assert.equal(scoredToday(db, NOW), 1, 'counted against the daily cap');
+  assert.equal(db.prepare('SELECT score FROM runs WHERE id = ?').get('hub-0').score, null);
+  assert.equal(pickRuns(db, { share: 1, max: 5, now: NOW, rand: () => 0 })[0].id, 'hub-0', 'back in the pool');
   db.close();
 });

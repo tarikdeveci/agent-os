@@ -112,10 +112,8 @@ test('decideFromSimilar needs a scored majority', () => {
   assert.equal(targetOf({ id: 'cx:9' }), 'codex');
 });
 
-const roomy = [
-  { account: 'claude', five_hour: { used_pct: 10 }, seven_day: { used_pct: 10 }, ts: new Date().toISOString() },
-  { account: 'claude2', five_hour: { used_pct: 20 }, seven_day: { used_pct: 20 }, ts: new Date().toISOString() },
-];
+const q = (account, five_hour) => ({ account, five_hour, seven_day: 10, resets_at: null, age_min: 5 });
+const roomy = [q('claude', 10), q('claude2', 20)];
 
 test('route uses neighbours only when no rule matched, and always reports them', () => {
   const list = [near('codex', 5), near('codex', 4), near('codex', 4)];
@@ -133,4 +131,12 @@ test('route uses neighbours only when no rule matched, and always reports them',
   assert.match(similarNote([near('codex', null, { duration_s: 20 })]), /codex <1 dk/);
   assert.equal(route({ kind: 'other' }, { quota: roomy }).similar_runs, undefined);
   assert.equal(similarNote([]), null);
+});
+
+test('a decision from neighbours still follows live quota', () => {
+  const quota = [q('claude', 99), q('claude2', 1)];
+  const list = [near('claude', 5), near('claude', 4), near('claude', 5)];
+  const d = route({ kind: 'other', text: 'x' }, { quota, similarRuns: list });
+  assert.equal(d.rule_id, 'similar');
+  assert.equal(d.target, 'claude2');
 });

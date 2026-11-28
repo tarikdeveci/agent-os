@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { openDb } from '../hub/db.mjs';
@@ -56,7 +56,7 @@ test('workerCommand builds claude -p and codex exec with stdin prompts', () => {
   const env = { AGENT_OS_CLAUDE_BIN: 'C', AGENT_OS_CODEX_BIN: 'X' };
   const c = workerCommand({ target: 'claude2', model: 'sonnet', sandbox: 'read-only', workdir: 'W' }, { env });
   assert.equal(c.cmd, 'C');
-  assert.deepEqual(c.args, ['-p', '--output-format', 'stream-json', '--verbose', '--model', 'sonnet', '--disallowedTools', 'Edit', 'Write', 'NotebookEdit']);
+  assert.deepEqual(c.args, ['-p', '--output-format', 'stream-json', '--verbose', '--model', 'sonnet', '--disallowedTools', 'Edit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell']);
   const w = workerCommand({ target: 'claude', model: null, sandbox: 'workspace-write', workdir: 'W' }, { env });
   assert.ok(w.args.includes('acceptEdits'));
   const x = workerCommand({ target: 'codex', model: null, sandbox: 'workspace-write', workdir: 'W' }, { env });
@@ -102,7 +102,8 @@ test('risky work waits for approval; approve starts it, reject stops it', async 
     assert.equal(a.status, 'awaiting_approval');
     assert.equal(t.w.active(), 0);
     assert.equal(t.db.prepare('SELECT risk FROM approvals WHERE run_id = ?').get(a.run_id).risk, 'destructive');
-    assert.equal(t.w.approve(a.run_id, 'tamam').ok, true);
+    assert.equal(t.w.approve(a.run_id, 'sadece taslak hazirla').ok, true);
+    assert.match(t.run(a.run_id).prompt, /^eski dosyalari temizle\n\nOnaylayanın notu \(uy\): sadece taslak hazirla$/);
     await t.until(() => t.run(a.run_id).status === 'done');
     const b = t.w.dispatch(research('sonra git push yap'));
     assert.equal(b.status, 'awaiting_approval');
@@ -175,4 +176,19 @@ test('recover marks runs of a dead hub as failed and starts queued ones', async 
     assert.equal(t.run('old').status, 'failed');
     await t.until(() => t.run('wait').status === 'done');
   } finally { t.done(); }
+});
+
+test('recover kills a worker a crashed hub left alive, but only a claude/codex pid', async () => {
+  const orphan = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true });
+  const t = await setup({ isWorker: (pid) => pid === orphan.pid });
+  try {
+    const ins = t.db.prepare(`INSERT INTO runs (id, source, target, status, cwd, prompt, sandbox, pid) VALUES (?, 'hub', 'claude', 'running', ?, 'x', 'read-only', ?)`);
+    ins.run('left', os.tmpdir(), orphan.pid);
+    ins.run('other', os.tmpdir(), process.pid);
+    const gone = new Promise((r) => orphan.once('exit', r));
+    assert.equal(t.w.recover(), 2);
+    await gone;
+    assert.match(t.run('left').summary, /kalan surec durduruldu/);
+    assert.match(t.run('other').summary, /takip edilemedi/, 'a pid that is not a worker is left alone');
+  } finally { t.done(); try { orphan.kill(); } catch { /* gone */ } }
 });

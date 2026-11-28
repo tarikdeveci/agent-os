@@ -181,11 +181,8 @@ export async function runForeground({ home = agentOsHome(), port = hubPort() } =
   };
   const workers = createWorkers({ db, home });
   const stream = createStream(db);
-  workers.recover();
-  tick();
-  slow();
-  const timer = setInterval(tick, INGEST_MS);
-  const slowTimer = setInterval(slow, SLOW_MS);
+  let timer = null;
+  let slowTimer = null;
   let closing = false;
   const shutdown = () => {
     if (closing) return;
@@ -197,7 +194,18 @@ export async function runForeground({ home = agentOsHome(), port = hubPort() } =
     hub.close().finally(() => { db.close(); process.exit(0); });
   };
   const hub = createHub({ home, port, routes: baseRoutes(db, { workers, onShutdown: shutdown, stream, home }) });
-  const bound = await hub.listen();
+  let bound;
+  try { bound = await hub.listen(); } catch (err) {
+    // Another hub owns the port: touch nothing in the shared database.
+    stream.close();
+    db.close();
+    throw err;
+  }
+  workers.recover();
+  tick();
+  slow();
+  timer = setInterval(tick, INGEST_MS);
+  slowTimer = setInterval(slow, SLOW_MS);
   const file = pidPath(home);
   fs.writeFileSync(file, JSON.stringify({ pid: process.pid, port: bound, started_at: new Date().toISOString() }));
   const cleanup = () => {

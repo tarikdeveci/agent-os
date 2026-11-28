@@ -26,9 +26,16 @@ export function qualitySettings(rules = loadRules()) {
 
 const dayStart = (now) => `${new Date(now).toISOString().slice(0, 10)}T00:00:00.000Z`;
 
-/** Scores already given today (UTC). */
+/** Grader calls made today (UTC), failed ones included: each one spent Codex quota. */
 export function scoredToday(db, now = Date.now()) {
-  return db.prepare("SELECT COUNT(*) AS n FROM events WHERE event = 'Score' AND ts >= ?").get(dayStart(now)).n;
+  return db.prepare("SELECT COUNT(*) AS n FROM events WHERE event IN ('Score', 'ScoreError') AND ts >= ?").get(dayStart(now)).n;
+}
+
+/** A failed call counts against the cap, and the run goes back into the pool for a later call. */
+export function saveFailure(db, run, error, now = Date.now()) {
+  db.prepare("INSERT INTO events (ts, event, run_id, data) VALUES (?, 'ScoreError', ?, ?)")
+    .run(new Date(now).toISOString(), run.id, JSON.stringify({ error: clip(error, 300) }));
+  db.prepare('DELETE FROM meta WHERE key = ?').run(`drawn:${run.id}`);
 }
 
 /**
@@ -110,11 +117,17 @@ export function scoreRuns(db, { settings = qualitySettings(), grade = codexGrade
     if (dryRun) { results.push({ id: run.id, dry: true }); continue; }
     try {
       const parsed = parseScore(grade(buildPrompt(rubric, run), { timeoutS: settings.timeout_s }));
-      if (!parsed) { results.push({ id: run.id, error: 'cevap biçimi tanınmadı' }); continue; }
+      if (!parsed) {
+        saveFailure(db, run, 'cevap biçimi tanınmadı', now);
+        results.push({ id: run.id, error: 'cevap biçimi tanınmadı' });
+        continue;
+      }
       saveScore(db, run, parsed, now);
       results.push({ id: run.id, ...parsed });
     } catch (err) {
-      results.push({ id: run.id, error: String(err?.message || err) });
+      const error = String(err?.message || err);
+      saveFailure(db, run, error, now);
+      results.push({ id: run.id, error });
     }
   }
   return results;
