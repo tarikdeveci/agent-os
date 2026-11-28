@@ -5,7 +5,9 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { agentOsHome } from '../scripts/hooks/state.mjs';
-import { createHub, hubPort, sendJson, ensureToken, HOST } from './server.mjs';
+import { createHub, hubPort, sendJson, readJson, ensureToken, HOST } from './server.mjs';
+import { route, normalizeTask, recordDecision } from './router.mjs';
+import { readAllQuota } from '../scripts/quota.mjs';
 import { openDb, getMeta, setMeta } from './db.mjs';
 import { ingestSpool } from './ingest.mjs';
 import { collectTranscripts } from './collector.mjs';
@@ -47,8 +49,22 @@ export async function runningHub(home = agentOsHome()) {
   return h && h.pid === info.pid ? info : null;
 }
 
-export function baseRoutes(db) {
+export function baseRoutes(db, { readQuota = readAllQuota } = {}) {
   return [
+    {
+      method: 'POST',
+      path: '/route',
+      handler: async (req, res) => {
+        const body = await readJson(req);
+        let task;
+        try { task = normalizeTask(body?.task); } catch (err) { return sendJson(res, 400, { error: err.message }); }
+        const runId = typeof body.run_id === 'string' && body.run_id.length <= 200 ? body.run_id : null;
+        let quota = [];
+        try { quota = readQuota(); } catch { /* unknown quota is handled by the router */ }
+        const decision = route(task, { quota });
+        sendJson(res, 200, { ...decision, decision_id: recordDecision(db, task, decision, runId) });
+      },
+    },
     {
       method: 'GET',
       path: '/status',

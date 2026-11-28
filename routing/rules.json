@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "full_pct": 85,
+  "stale_min": 30,
+  "max_claude_subagents": 2,
+  "rules": [
+    {
+      "id": "browser",
+      "when": { "needs_browser": true },
+      "target": "interactive",
+      "model": null,
+      "method": "single",
+      "reason": "Tarayıcı veya masaüstü gerekiyor: hub başlatmaz, etkileşimli oturumda yap"
+    },
+    {
+      "id": "architecture",
+      "when": { "kind": ["architecture"] },
+      "target": "interactive",
+      "model": "opus",
+      "method": "single",
+      "reason": "Mimari karar veya belirsiz tasarım: etkileşimli Claude oturumu"
+    },
+    {
+      "id": "plan-multi",
+      "when": { "kind": ["plan_multi"], "independent_tasks_min": 3 },
+      "target": "claude",
+      "model": "sonnet",
+      "method": "subagent_driven",
+      "reason": "3 veya daha fazla bağımsız görev: en fazla 2 Claude alt ajanı, fazlası Codex"
+    },
+    {
+      "id": "code-scoped",
+      "when": { "kind": ["code_scoped"] },
+      "target": "codex",
+      "model": null,
+      "method": "worker",
+      "sandbox": "workspace-write",
+      "reason": "Dosya kapsamı belli kod işi: Codex, worktree içinde"
+    },
+    {
+      "id": "review",
+      "when": { "kind": ["review"] },
+      "target": "codex",
+      "model": null,
+      "method": "worker",
+      "sandbox": "read-only",
+      "reason": "İnceleme veya ikinci görüş: Codex, salt okunur"
+    },
+    {
+      "id": "research-content",
+      "when": { "kind": ["research", "content"] },
+      "target": "claude",
+      "model": "sonnet",
+      "method": "worker",
+      "reason": "Araştırma, özet veya içerik: Claude, Sonnet"
+    }
+  ],
+  "default": {
+    "id": "default",
+    "target": "claude",
+    "model": "sonnet",
+    "method": "worker",
+    "reason": "Kural eşleşmedi: kotası en boş hesap"
+  }
+}

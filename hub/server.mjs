@@ -41,6 +41,21 @@ export function sendJson(res, status, body) {
   res.end(text);
 }
 
+/** Reads a JSON request body up to `max` bytes; throws { status } on bad input. */
+export async function readJson(req, max = 64 * 1024) {
+  if (!String(req.headers['content-type'] || '').startsWith('application/json')) throw Object.assign(new Error('content-type must be application/json'), { status: 415 });
+  const chunks = [];
+  let size = 0;
+  for await (const c of req) {
+    size += c.length;
+    if (size > max) throw Object.assign(new Error('body too large'), { status: 413 });
+    chunks.push(c);
+  }
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || 'null'); } catch {
+    throw Object.assign(new Error('invalid json'), { status: 400 });
+  }
+}
+
 // Only loopback Host headers are accepted, so a web page on another origin
 // cannot reach the hub through DNS rebinding.
 function hostAllowed(host, port) {
@@ -75,6 +90,10 @@ export function createHub({ home = agentOsHome(), port = hubPort(), routes = [],
       if (!found) return sendJson(res, 404, { error: 'not found' });
       await found.r.handler(req, res, found.m, url);
     } catch (err) {
+      if (err && Number.isInteger(err.status) && err.status < 500) {
+        if (!res.headersSent) sendJson(res, err.status, { error: err.message });
+        return;
+      }
       if (!res.headersSent) sendJson(res, 500, { error: 'internal error' });
       else res.end();
       process.stderr.write(`agent-os hub: ${err?.stack || err}\n`);

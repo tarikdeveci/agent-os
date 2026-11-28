@@ -26,10 +26,30 @@ function request(port, p, { host, token } = {}) {
   });
 }
 
+function post(port, p, body, { token, type = 'application/json' } = {}) {
+  return new Promise((resolve, reject) => {
+    const data = typeof body === 'string' ? body : JSON.stringify(body);
+    const headers = { host: `127.0.0.1:${port}`, 'content-type': type, 'content-length': Buffer.byteLength(data) };
+    if (token) headers.authorization = `Bearer ${token}`;
+    const req = http.request({ host: '127.0.0.1', port, path: p, method: 'POST', headers }, (res) => {
+      let out = '';
+      res.on('data', (c) => { out += c; });
+      res.on('end', () => resolve({ status: res.statusCode, body: out ? JSON.parse(out) : null }));
+    });
+    req.on('error', reject);
+    req.end(data);
+  });
+}
+
+const fakeQuota = () => [
+  { account: 'claude', five_hour: 90, seven_day: 50, resets_at: null, age_min: 2 },
+  { account: 'claude2', five_hour: 30, seven_day: 50, resets_at: null, age_min: 2 },
+];
+
 async function withHub(fn) {
   const home = tmp();
   const db = await openDb(':memory:');
-  const hub = createHub({ home, port: 0, routes: baseRoutes(db) });
+  const hub = createHub({ home, port: 0, routes: baseRoutes(db, { readQuota: fakeQuota }) });
   const port = await hub.listen();
   try { await fn({ home, port, token: ensureToken(home), db }); } finally {
     await hub.close(); db.close(); rmSync(home, { recursive: true, force: true });
@@ -75,6 +95,19 @@ test('unknown paths stay 401 without a token, 404 with one', () => withHub(async
 test('a foreign Host header is refused (DNS rebinding guard)', () => withHub(async ({ port, token }) => {
   assert.equal((await request(port, '/health', { host: `evil.example:${port}` })).status, 421);
   assert.equal((await request(port, '/runs', { host: `localhost:${port}`, token })).status, 200);
+}));
+
+test('POST /route decides, records and validates', () => withHub(async ({ port, token, db }) => {
+  assert.equal((await post(port, '/route', { task: { kind: 'research' } })).status, 401);
+  const ok = await post(port, '/route', { task: { kind: 'research', files_estimate: 12 }, run_id: 'r9' }, { token });
+  assert.equal(ok.status, 200);
+  assert.deepEqual([ok.body.target, ok.body.rule_id, ok.body.approval], ['claude2', 'research-content', true]);
+  const row = db.prepare('SELECT run_id, target FROM route_decisions WHERE id = ?').get(ok.body.decision_id);
+  assert.deepEqual({ ...row }, { run_id: 'r9', target: 'claude2' });
+  assert.equal((await post(port, '/route', { task: { kind: 'magic' } }, { token })).status, 400);
+  assert.equal((await post(port, '/route', '{nope', { token })).status, 400);
+  assert.equal((await post(port, '/route', 'x', { token, type: 'text/plain' })).status, 415);
+  assert.equal((await post(port, '/route', { task: { kind: 'review', text: 'x'.repeat(70000) } }, { token })).status, 413);
 }));
 
 test('cli start, status and stop manage a detached hub', () => {
