@@ -9,7 +9,7 @@ import { decide } from '../scripts/hooks/policy.mjs';
 import { markStart } from '../scripts/hooks/state.mjs';
 
 const HOOK = fileURLToPath(new URL('../scripts/hooks/policy-agent.mjs', import.meta.url));
-const registry = new Map([['implementer', 'sonnet'], ['researcher', 'sonnet'], ['tech-lead', 'opus']]);
+const registry = new Map([['implementer', 'sonnet'], ['researcher', 'sonnet'], ['tech-lead', 'opus'], ['drifter', 'inherit']]);
 const ctx = (running = 0) => ({ running, registry });
 const base = { description: 'do thing', prompt: 'please do the thing', subagent_type: 'implementer' };
 
@@ -27,6 +27,8 @@ const table = [
   ['registry agent without model allows', { ...base }, 0, 'allow'],
   ['general-purpose without model denies', { ...base, subagent_type: 'general-purpose' }, 0, 'deny', /sabit modeli yok/],
   ['missing subagent_type without model denies', { description: 'd', prompt: 'p' }, 0, 'deny', /sabit modeli yok/],
+  ['registry inherit without model denies', { ...base, subagent_type: 'drifter' }, 0, 'deny', /sabit modeli yok/],
+  ['registry inherit with sonnet allows', { ...base, subagent_type: 'drifter', model: 'sonnet' }, 0, 'allow'],
   ['Explore without model allows', { ...base, subagent_type: 'Explore' }, 0, 'allow'],
   ['risky prompt denies', { ...base, prompt: 'then git push to origin' }, 0, 'deny', /\[onayli\]/],
   ['risky description denies', { ...base, description: 'sil old files' }, 0, 'deny', /Riskli/],

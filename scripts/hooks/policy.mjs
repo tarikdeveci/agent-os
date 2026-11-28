@@ -21,12 +21,14 @@ export function decide(toolInput, ctx) {
     return { decision: 'deny', reason: 'Aynı anda en fazla 2 Claude alt ajanı çalışabilir. Fazlasını codex exec ile Codex\'e ver ya da birinin bitmesini bekle.' };
   }
 
-  const model = input.model || registry.get(type);
+  // 'inherit' in the registry is not a fixed model: the subagent would get the session's model.
+  const fixed = registry.get(type) === 'inherit' ? undefined : registry.get(type);
+  const model = input.model || fixed;
   if (model === 'opus' && !prompt.includes(OPUS_MARKER)) {
     return { decision: 'deny', reason: `Opus sadece kullanıcı açıkça isterse. Kullanıcı istediyse prompt'a ${OPUS_MARKER} ekleyip tekrar çağır.` };
   }
 
-  if (!input.model && !registry.has(type) && !MODEL_EXEMPT.has(type)) {
+  if (!input.model && !fixed && !MODEL_EXEMPT.has(type)) {
     return { decision: 'deny', reason: 'Bu ajanın sabit modeli yok: model: sonnet (veya basit işte haiku) belirt.' };
   }
 

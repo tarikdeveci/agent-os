@@ -12,7 +12,7 @@
 //     codex_sandbox   optional  read-only | workspace-write | danger-full-access
 //   Body: everything after the second '---' becomes the system prompt.
 
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -21,6 +21,18 @@ export const ROOT = path.resolve(__dirname, '..');
 export const AGENTS_DIR = path.join(ROOT, 'agents');
 // Ownership marker written into every file agent-os manages.
 export const CONTEXT_MARKER = 'agent-os: managed file';
+
+// Write to a temp file next to the target, then rename over it, so a crash never leaves a half-written live file.
+export async function writeFileAtomic(file, text) {
+  const tmp = `${file}.agent-os-${process.pid}.tmp`;
+  try {
+    await writeFile(tmp, text, 'utf8');
+    await rename(tmp, file);
+  } catch (e) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw e;
+  }
+}
 
 export const ALLOWED_MODELS = ['opus', 'sonnet', 'haiku', 'inherit'];
 

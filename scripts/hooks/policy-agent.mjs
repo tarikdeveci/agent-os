@@ -10,7 +10,7 @@ function loadRegistry() {
   try {
     const list = JSON.parse(fs.readFileSync(REGISTRY, 'utf8').replace(/^\uFEFF/, ''));
     return new Map(list.filter((a) => a && a.name && a.model).map((a) => [a.name, a.model]));
-  } catch { return new Map(); }
+  } catch { return null; }
 }
 
 function log(evt) {
@@ -23,7 +23,11 @@ async function main() {
   const toolInput = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
   const sessionId = input.session_id ?? null;
   const running = sessionId ? runningCount(sessionId) : 0;
-  const result = decide(toolInput, { running, registry: loadRegistry() });
+  const registry = loadRegistry();
+  // Without the registry every known agent would look model-less: fail open instead.
+  const result = registry
+    ? decide(toolInput, { running, registry })
+    : { decision: 'allow', reason: 'registry okunamadi, fail-open' };
   log({
     session_id: sessionId,
     subagent_type: toolInput.subagent_type ?? null,

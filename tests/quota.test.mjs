@@ -35,6 +35,19 @@ test('statusline records quota and prints percentages', () => {
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
+test('statusline keeps a valid window when the other one is null', () => {
+  const home = tmp();
+  try {
+    const input = JSON.stringify({ model: { display_name: 'Opus' }, rate_limits: { five_hour: { used_percentage: 42, resets_at: 1794925279 }, seven_day: null } });
+    const r = runLine(home, input);
+    assert.equal(r.status, 0);
+    assert.equal(r.stdout.trim(), "[Opus] 5h: 42%");
+    const saved = JSON.parse(readFileSync(path.join(home, 'quota', 'claude.json'), 'utf8'));
+    assert.equal(saved.five_hour.used_percentage, 42);
+    assert.equal(saved.seven_day, null);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
 test('readClaudeQuota reads what the statusline wrote', () => {
   const home = tmp();
   const prev = process.env.AGENT_OS_HOME;

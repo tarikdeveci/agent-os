@@ -6,7 +6,8 @@ import path from 'node:path';
 import { agentOsHome, accountName, readStdinJson } from './state.mjs';
 
 function pct(w) {
-  const n = Number(w && w.used_percentage);
+  if (!w || typeof w !== 'object' || w.used_percentage === null || w.used_percentage === undefined || w.used_percentage === '') return null;
+  const n = Number(w.used_percentage);
   return Number.isFinite(n) ? n : null;
 }
 

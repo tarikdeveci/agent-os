@@ -4,11 +4,11 @@
 //   npm run sync:context -- --adopt      allow overwriting files without the marker
 // Target root: AGENT_OS_TARGET_HOME (default: os.homedir()).
 
-import { readFile, writeFile, mkdir, readdir } from 'node:fs/promises';
+import { readFile, mkdir, readdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CONTEXT_MARKER } from './lib.mjs';
+import { CONTEXT_MARKER, writeFileAtomic } from './lib.mjs';
 import { loadContext, renderContext, CONTEXT_DIR } from './context.mjs';
 import { diffText } from './diff.mjs';
 
@@ -83,7 +83,7 @@ async function main() {
       pending++;
       if (yes) {
         await mkdir(path.dirname(t.live), { recursive: true });
-        await writeFile(t.live, t.content, 'utf8');
+        await writeFileAtomic(t.live, t.content);
         console.log('written.');
       }
     }

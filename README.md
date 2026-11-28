@@ -109,7 +109,9 @@ Nothing is written without `-- --yes`. A live file without the `agent-os: manage
 | Entry | Script | What it does |
 |-------|--------|--------------|
 | `SubagentStart`, `SubagentStop`, `Stop`, `StopFailure` | `events.mjs` | appends events to `~/.agent-os/spool/events-YYYY-MM-DD.jsonl`, tracks running subagents in `~/.agent-os/state/` |
-| `PreToolUse` (Agent) | `policy-agent.mjs` → `policy.mjs` | denies a 3rd concurrent Claude subagent, Opus without `[opus-onayli]` in the prompt, a missing model on agents with no fixed one, and risky work without `[onayli]` |
+| `PreToolUse` (Agent) | `policy-agent.mjs` → `policy.mjs` | denies a new Claude subagent while 2 are already running, Opus without `[opus-onayli]` in the prompt, a missing model on agents with no fixed one, and prompts matching the risk word list (`git push`, `--force`, `rm -rf`, `reset --hard`, delete/sil, publish/yayınla) without `[onayli]` |
+
+The policy is a guard rail, not a guarantee: the running count comes from `SubagentStart` events, so several Agent calls sent in the same message can all pass the check, and the risk list is plain word matching (it misses "send" or "deploy" and can flag a read-only review that mentions `git push`).
 | `statusLine` | `statusline.mjs` | prints a short line and records the account's rate-limit percentages to `~/.agent-os/quota/<account>.json` |
 
 Every hook fails open: an error means allow, exit 0, nothing on stdout. `AGENT_OS_TARGET_HOME` points both sync commands at another home directory (used by the tests).
@@ -183,7 +185,7 @@ Frontmatter keys:
 | `name` | ✅ | kebab-case identity (Claude agent name; snake_case in Codex) |
 | `description` | ✅ | routing hint — start with *"Use PROACTIVELY when…"* |
 | `tools` | — | comma list of Claude tools to restrict to (omit = inherit all) |
-| `model` | — | `opus` \| `sonnet` \| `haiku` (omit = inherit) |
+| `model` | ✅ | `opus` \| `sonnet` \| `haiku` \| `inherit` (`build` fails without it; the policy hook treats `inherit` as no fixed model) |
 | `codex_reasoning` | — | `low` \| `medium` \| `high` → Codex `model_reasoning_effort` |
 | `codex_sandbox` | — | `read-only` \| `workspace-write` \| `danger-full-access` |
 

@@ -3,11 +3,11 @@
 //   npm run sync:hooks -- --yes   write create/update targets
 // Target root: AGENT_OS_TARGET_HOME (default: os.homedir()).
 
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, mkdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ROOT } from './lib.mjs';
+import { ROOT, writeFileAtomic } from './lib.mjs';
 import { diffText } from './diff.mjs';
 
 const OURS = 'agent-os/scripts/hooks/';
@@ -128,7 +128,7 @@ async function main() {
     pending++;
     if (yes) {
       await mkdir(path.dirname(file), { recursive: true });
-      await writeFile(file, plan.text, 'utf8');
+      await writeFileAtomic(file, plan.text);
       console.log('written.');
     }
   }
