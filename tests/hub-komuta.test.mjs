@@ -156,3 +156,25 @@ test('panel routes: new request, reply and folders', async () => {
     assert.equal(d.status, 404);
   } finally { await hub.close(); db.close(); rmSync(home, { recursive: true, force: true }); }
 });
+
+test('quota routes: reading starts an unforced probe, refresh forces one and waits', async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'agent-os-komuta-quota-'));
+  const db = await openDb(':memory:');
+  const asks = [];
+  const probe = { refresh: async (o) => { asks.push(o.force); return { probed: ['claude'], updated: ['claude'] }; } };
+  const hub = createHub({ home, port: 0, routes: baseRoutes(db, { readQuota: quota, probe }) });
+  const port = await hub.listen();
+  const token = ensureToken(home);
+  const call = async (p, method = 'GET') => {
+    const r = await fetch(`http://127.0.0.1:${port}${p}`, { method, headers: { authorization: `Bearer ${token}` } });
+    return { status: r.status, body: await r.json() };
+  };
+  try {
+    assert.ok(Array.isArray((await call('/api/quota')).body));
+    const r = await call('/api/quota/refresh', 'POST');
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.updated, ['claude']);
+    assert.ok(Array.isArray(r.body.quota));
+    assert.deepEqual(asks, [false, true]);
+  } finally { await hub.close(); db.close(); rmSync(home, { recursive: true, force: true }); }
+});

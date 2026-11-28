@@ -14,6 +14,7 @@ import { openDb, getMeta, setMeta } from './db.mjs';
 import { ingestSpool } from './ingest.mjs';
 import { collectTranscripts } from './collector.mjs';
 import { pollQuota, pruneEvents } from './quota-poll.mjs';
+import { createQuotaProbe } from './quota-probe.mjs';
 import { similarRunsAsync } from './retrieval.mjs';
 import { embedPending } from './embed.mjs';
 
@@ -95,10 +96,10 @@ function workerRoutes(db, workers, onShutdown) {
   ];
 }
 
-export function baseRoutes(db, { readQuota = readAllQuota, workers = null, onShutdown = null, stream = null, home = null } = {}) {
+export function baseRoutes(db, { readQuota = readAllQuota, workers = null, onShutdown = null, stream = null, home = null, probe = null } = {}) {
   return [
     ...(workers ? workerRoutes(db, workers, onShutdown) : []),
-    ...apiRoutes(db, { readQuota, workers, stream, home }),
+    ...apiRoutes(db, { readQuota, workers, stream, home, probe }),
     {
       method: 'POST',
       path: '/route',
@@ -181,6 +182,7 @@ export async function runForeground({ home = agentOsHome(), port = hubPort() } =
   };
   const workers = createWorkers({ db, home });
   const stream = createStream(db);
+  const probe = createQuotaProbe({ home });
   let timer = null;
   let slowTimer = null;
   let closing = false;
@@ -193,7 +195,7 @@ export async function runForeground({ home = agentOsHome(), port = hubPort() } =
     stream.close();
     hub.close().finally(() => { db.close(); process.exit(0); });
   };
-  const hub = createHub({ home, port, routes: baseRoutes(db, { workers, onShutdown: shutdown, stream, home }) });
+  const hub = createHub({ home, port, routes: baseRoutes(db, { workers, onShutdown: shutdown, stream, home, probe }) });
   let bound;
   try { bound = await hub.listen(); } catch (err) {
     // Another hub owns the port: touch nothing in the shared database.

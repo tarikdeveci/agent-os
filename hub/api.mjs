@@ -11,6 +11,7 @@ import { readAllQuota } from '../scripts/quota.mjs';
 import os from 'node:os';
 import { worktreeDir } from './worktree.mjs';
 import { threadOf } from './thread.mjs';
+import { pollQuota } from './quota-poll.mjs';
 
 const execFileP = promisify(execFile);
 const MAX_BUFFERED = 1024 * 1024; // a stalled SSE client is dropped past this
@@ -243,7 +244,9 @@ export function panelRoutes(dir = PANEL_DIR) {
   }));
 }
 
-export function apiRoutes(db, { readQuota = readAllQuota, workers = null, stream = null, home = null } = {}) {
+export function apiRoutes(db, { readQuota = readAllQuota, workers = null, stream = null, home = null, probe = null } = {}) {
+  // A finished probe lands in quota_snapshots, so the live stream tells the panel at once.
+  const probeThen = (opts) => probe.refresh(opts).then((r) => { pollQuota(db, readQuota); return r; }, () => ({ probed: [], updated: [] }));
   const needWorkers = (res) => {
     if (workers) return false;
     sendJson(res, 503, { error: 'workers are not running' });
@@ -277,7 +280,19 @@ export function apiRoutes(db, { readQuota = readAllQuota, workers = null, stream
       handler: (req, res) => {
         let quota = [];
         try { quota = readQuota(); } catch { /* reported as empty */ }
+        if (probe) probeThen({ force: false }); // stale accounts only, throttled; the answer does not wait
         sendJson(res, 200, quota);
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/quota/refresh',
+      handler: async (req, res) => {
+        if (!probe) return sendJson(res, 503, { error: 'kota yoklamasi yok' });
+        const r = await probeThen({ force: true });
+        let quota = [];
+        try { quota = readQuota(); } catch { /* reported as empty */ }
+        sendJson(res, 200, { ...r, quota });
       },
     },
     { method: 'GET', path: '/api/approvals', handler: (req, res) => sendJson(res, 200, pendingApprovals(db)) },
