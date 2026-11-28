@@ -55,6 +55,7 @@ function statements(db) {
       AND session_id = ? AND json_extract(data, '$.subagent_type') = ? AND json_extract(data, '$.decision') = 'allow'
       AND ts <= ? AND ts >= ? ORDER BY ts DESC LIMIT 1`),
     linkPolicy: db.prepare('UPDATE events SET run_id = ? WHERE id = ?'),
+    setParent: db.prepare("UPDATE runs SET parent_id = 'cs:' || session_id WHERE id = ? AND parent_id IS NULL AND session_id IS NOT NULL"),
     setReason: db.prepare('UPDATE runs SET model = COALESCE(model, ?), reason = COALESCE(reason, ?) WHERE id = ?'),
   };
 }
@@ -83,6 +84,8 @@ function applyEvent(st, e, key) {
   } else {
     st.stopRun.run(...common, clip(e.last_assistant_message), ts);
   }
+  st.setParent.run(runId); // the panel tree nests a subagent under its main session
+
   return true;
 }
 

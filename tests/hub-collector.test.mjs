@@ -58,6 +58,9 @@ test('collector maps both Claude accounts and Codex, skips subagent files, is in
     assert.equal(a.status, 'running');
     assert.equal(rows.find((r) => r.id === 'cx:cx-1').task, 'Diff incele');
     assert.equal((await collectTranscripts(db, defaultSources(home), now)).updated, 0);
+    // unchanged files are not re-read, yet a session that went quiet must stop showing as running
+    await collectTranscripts(db, defaultSources(home), now + 24 * 3600000);
+    assert.equal(db.prepare("SELECT status FROM runs WHERE id = 'cs:sess-a'").get().status, 'done');
   } finally { db.close(); rmSync(home, { recursive: true, force: true }); }
 });
 

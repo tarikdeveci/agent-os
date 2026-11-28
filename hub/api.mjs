@@ -3,13 +3,16 @@
 // a header and never lands in a URL.
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { sendJson, readJson } from './server.mjs';
 import { readAllQuota } from '../scripts/quota.mjs';
 import { worktreeDir } from './worktree.mjs';
 
-const PANEL_DIR = fileURLToPath(new URL('./panel/', import.meta.url));
+const execFileP = promisify(execFile);
+const MAX_BUFFERED = 1024 * 1024; // a stalled SSE client is dropped past this
+const PANEL_DIR =fileURLToPath(new URL('./panel/', import.meta.url));
 
 export const STATUSES = ['queued', 'awaiting_approval', 'running', 'done', 'failed', 'stopped'];
 const ACTIVE = ['queued', 'awaiting_approval', 'running'];
@@ -43,19 +46,22 @@ export function listRuns(db, q) {
   return db.prepare(sql).all(...args, limit);
 }
 
-/** Changed files in a writing worker's worktree: diff --stat against HEAD plus untracked files. */
-export function diffStat(home, run) {
+/**
+ * Changed files in a writing worker's worktree: diff --stat against HEAD plus untracked files.
+ * Async so a slow git never blocks the hub's event loop (stream, pings, other requests).
+ */
+export async function diffStat(home, run) {
   if (!home || !run.branch) return null;
   const dir = worktreeDir(home, run.id);
   if (!fs.existsSync(dir)) return null;
-  const git = (args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true, timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+  const git = async (args) => (await execFileP('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true, timeout: 5000 })).stdout;
   try {
-    const untracked = git(['ls-files', '--others', '--exclude-standard']).split('\n').filter(Boolean).slice(0, 100);
-    return { stat: clip(git(['diff', '--stat', 'HEAD']).trim(), 8000), untracked };
+    const [others, stat] = await Promise.all([git(['ls-files', '--others', '--exclude-standard']), git(['diff', '--stat', 'HEAD'])]);
+    return { stat: clip(stat.trim(), 8000), untracked: others.split('\n').filter(Boolean).slice(0, 100) };
   } catch { return null; }
 }
 
-export function runDetail(db, id, home = null) {
+export async function runDetail(db, id, home = null) {
   const run = db.prepare('SELECT * FROM runs WHERE id = ?').get(id);
   if (!run) return null;
   const events = db.prepare(`SELECT id, ts, account, event, data FROM events
@@ -66,7 +72,7 @@ export function runDetail(db, id, home = null) {
     .get(id) ?? null;
   const approvals = db.prepare('SELECT id, risk, status, note, created_at, decided_at FROM approvals WHERE run_id = ? ORDER BY id').all(id);
   const children = db.prepare(`SELECT ${LIST_COLS} FROM runs WHERE parent_id = ? ORDER BY started_at`).all(id);
-  return { run: { ...run, prompt: clip(run.prompt, 20000) }, events, route, approvals, children, transcript: run.transcript, branch: run.branch, diff: diffStat(home, run) };
+  return { run: { ...run, prompt: clip(run.prompt, 20000) }, events, route, approvals, children, transcript: run.transcript, branch: run.branch, diff: await diffStat(home, run) };
 }
 
 export function pendingApprovals(db) {
@@ -95,7 +101,17 @@ export function createStream(db, { intervalMs = 1000, pingMs = 15000 } = {}) {
     quota: db.prepare('SELECT id, ts, account, window, used_pct, resets_at FROM quota_snapshots WHERE id > ? ORDER BY id LIMIT 200'),
   };
 
-  function write(res, name, data) { res.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`); }
+  // A client that stops reading would make its buffer grow without bound; drop it instead.
+  function push(res, chunk) {
+    if (res.writableLength > MAX_BUFFERED) {
+      clients.delete(res);
+      res.destroy();
+      if (!clients.size) stopTimers();
+      return;
+    }
+    res.write(chunk);
+  }
+  function write(res, name, data) { push(res, `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`); }
   function send(name, data) { for (const res of clients) write(res, name, data); }
 
   function reset() {
@@ -146,7 +162,7 @@ export function createStream(db, { intervalMs = 1000, pingMs = 15000 } = {}) {
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', connection: 'keep-alive' });
       if (!clients.size) {
         reset();
-        timers = [setInterval(poll, intervalMs), setInterval(() => { for (const c of clients) c.write(': ping\n\n'); }, pingMs)];
+        timers = [setInterval(poll, intervalMs), setInterval(() => { for (const c of clients) push(c, ': ping\n\n'); }, pingMs)];
       }
       clients.add(res);
       res.write('retry: 3000\n\n');
@@ -193,8 +209,8 @@ export function apiRoutes(db, { readQuota = readAllQuota, workers = null, stream
     {
       method: 'GET',
       path: new RegExp(`^/api/runs/${RUN_ID}$`),
-      handler: (req, res, m) => {
-        const d = runDetail(db, m[1], home);
+      handler: async (req, res, m) => {
+        const d = await runDetail(db, m[1], home);
         sendJson(res, d ? 200 : 404, d ?? { error: 'run not found' });
       },
     },

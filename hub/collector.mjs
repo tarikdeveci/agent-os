@@ -162,6 +162,12 @@ export async function collectTranscripts(db, sources = defaultSources(), now = D
       } catch { stats.errors++; }
     }
   }
+  // A file only gets re-read when it changes, so a session that went quiet would stay "running".
+  db.prepare(`UPDATE runs SET status = 'done' WHERE source = 'collector' AND method = 'session' AND status = 'running'
+    AND ended_at < ?`).run(new Date(now - ACTIVE_MS).toISOString());
+  // Subagent rows ingested before parents were linked.
+  db.prepare(`UPDATE runs SET parent_id = 'cs:' || session_id WHERE method = 'subagent' AND parent_id IS NULL
+    AND session_id IS NOT NULL`).run();
   setMeta(db, 'collect:last', JSON.stringify({ ts: new Date(now).toISOString(), ...stats }));
   return stats;
 }

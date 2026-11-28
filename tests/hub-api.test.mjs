@@ -10,6 +10,7 @@ import { createStream, diffStat } from '../hub/api.mjs';
 import { ingestSpool } from '../hub/ingest.mjs';
 import { worktreeDir } from '../hub/worktree.mjs';
 import { execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 
 const tmp = () => mkdtempSync(path.join(os.tmpdir(), 'agent-os-api-'));
 
@@ -158,11 +159,11 @@ test('panel files load without the token, with a strict CSP', () => withApi(asyn
   assert.equal((await fetch(`http://127.0.0.1:${port}/panel/yok.js`)).status, 401, 'only the three panel files skip auth');
 }));
 
-test('diffStat reports changed and untracked files in a run worktree', () => {
+test('diffStat reports changed and untracked files in a run worktree', async () => {
   const home = tmp();
   try {
-    assert.equal(diffStat(home, { id: 'r1', branch: null }), null);
-    assert.equal(diffStat(home, { id: 'r1', branch: 'agent-os/run-r1' }), null);
+    assert.equal(await diffStat(home, { id: 'r1', branch: null }), null);
+    assert.equal(await diffStat(home, { id: 'r1', branch: 'agent-os/run-r1' }), null);
     const dir = worktreeDir(home, 'r1');
     mkdirSync(dir, { recursive: true });
     const git = (...a) => execFileSync('git', ['-C', dir, ...a], { stdio: 'ignore' });
@@ -173,10 +174,26 @@ test('diffStat reports changed and untracked files in a run worktree', () => {
     git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'a');
     writeFileSync(path.join(dir, 'a.txt'), 'y\n');
     writeFileSync(path.join(dir, 'b.txt'), 'new\n');
-    const d = diffStat(home, { id: 'r1', branch: 'agent-os/run-r1' });
+    const d = await diffStat(home, { id: 'r1', branch: 'agent-os/run-r1' });
     assert.match(d.stat, /a\.txt/);
     assert.deepEqual(d.untracked, ['b.txt']);
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('stream: a client that stops reading is dropped once its buffer passes 1 MB', async () => {
+  const db = await openDb(':memory:');
+  const stream = createStream(db, { intervalMs: 60000 });
+  const req = new EventEmitter();
+  const res = { writableLength: 0, destroyed: false, writeHead() {}, write() { return true; }, end() {}, destroy() { this.destroyed = true; } };
+  try {
+    stream.attach(req, res);
+    assert.equal(stream.clients(), 1);
+    res.writableLength = 2 * 1024 * 1024;
+    db.prepare("INSERT INTO events (ts, event) VALUES ('t', 'Stop')").run();
+    stream.poll();
+    assert.equal(res.destroyed, true);
+    assert.equal(stream.clients(), 0);
+  } finally { stream.close(); db.close(); }
 });
 
 test('panelUrl keeps the token in the fragment', () => {

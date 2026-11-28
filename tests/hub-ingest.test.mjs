@@ -33,6 +33,7 @@ test('subagent start and stop become one done run; second pass adds nothing', as
     assert.equal(run.started_at, '2026-11-28T10:00:01.000Z');
     assert.equal(run.ended_at, '2026-11-28T10:01:00.000Z');
     assert.equal(run.summary.length, 500);
+    assert.equal(run.parent_id, 'cs:s1');
     const pol = db.prepare("SELECT run_id FROM events WHERE event = 'PolicyDecision'").get();
     assert.equal(pol.run_id, run.id);
     assert.equal(ingestSpool(db, spool).inserted, 0);
