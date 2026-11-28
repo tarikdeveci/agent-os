@@ -14,10 +14,11 @@
     "sync:codex": "node scripts/sync.mjs --codex",
     "sync:dry": "node scripts/sync.mjs --dry",
     "deploy": "node scripts/build.mjs && node scripts/sync.mjs",
-    "list": "node scripts/cli.mjs list"
+    "list": "node scripts/cli.mjs list",
+    "test": "node --test \"tests/**/*.test.mjs\""
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22.15"
   },
   "license": "MIT"
 }
