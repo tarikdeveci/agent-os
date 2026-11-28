@@ -151,7 +151,49 @@ The hub is a small local server that collects what the hooks write, decides whic
 | `get_quota` | `GET /quota`: 5 hour and weekly usage per account |
 | `approve_run` | `POST /runs/:id/approve` or `/reject` |
 
-In Codex the four read-only tools are pre-approved (`approval_mode = 'approve'`), because `codex exec` cannot ask; `dispatch_task` and `approve_run` still ask. When the hub is down, every tool returns a short error that says to run `npm run hub`.
+In Codex the four read-only tools are pre-approved (`approval_mode = 'approve'`), because `codex exec` cannot ask; `dispatch_task` and `approve_run` still ask. When the hub is down, every tool returns a short error that says to run `npm run hub`. `route_task` also returns `similar_runs`: the nearest finished runs with their target and score.
+
+### Panel
+`npm run hub:open` opens `http://127.0.0.1:7077` with the token in the URL fragment; the page moves it to session storage and clears the address bar. It shows the run tree (sessions with their subagents nested, hub workers), quota bars per account with data age, the approval queue (approve, edit with a note, reject), run detail with the diff stat of a worker's worktree, a stop button, a project filter and the Codex score with an average per target. Updates arrive over SSE. The page is served with a strict CSP (`script-src 'self'`, no inline styles) and builds its DOM with `textContent` only.
+
+### Evaluation
+| Command | What it measures |
+|---------|------------------|
+| `npm run eval:routing` | target, model, method and approval accuracy, a confusion matrix and relative quota cost (`cost_weights` in `routing/rules.json`) on `evals/routing/gold.jsonl`; exits 1 when gold accuracy drops below the previous run (`-- --accept` stores a lower score) |
+| `npm run eval:routing -- --retrieval on` | the same, once without and once with similar past runs, side by side |
+| `node evals/routing/extract.mjs` | 50 candidates from real sessions in `hub.db` into `weak.jsonl`: first user message with e-mails, tokens, phone numbers, user names and chat-log speakers masked, guessed task fields, and what actually happened as the label. Fix a row, set `"reviewed": true`, then `--promote` moves it to `gold.local.jsonl`. Both files hold real session text and are gitignored |
+| `npm run eval:quality` | samples 20% of finished hub runs and has `codex exec -s read-only` grade each against `evals/quality/rubric.md` (1 to 5); at most 5 per day (`quality` in `rules.json`) because each call spends Codex quota. `-- --dry-run` only lists what it would grade |
+
+The shipped gold set describes the rules themselves (18 rows, 100%), so it guards against regressions. Real accuracy needs the reviewed `gold.local.jsonl`; on the unreviewed weak set the router agrees with what was actually done in about 10% of cases, mostly because sessions done by hand are routed to a worker by the default rule.
+
+### Retrieval
+When no rule matches, the router looks at the 5 most similar finished runs (`hub/retrieval.mjs`): BM25 over task, summary and score (`hub/bm25.mjs`, Turkish folded to ASCII with a 5 letter stem), mixed with cosine similarity when Ollama embeddings exist (`hub/embed.mjs`, `nomic-embed-text`, stored in `run_embeddings`). If 3 of the 5 went to one target, at least 2 of those are scored and their average is 3.5 or more, that target wins (`retrieval` in `rules.json`); otherwise the neighbours are only listed in the reason. With Ollama closed or the model missing, only BM25 is used and nothing fails.
+
+### Architecture
+```
+ Claude (claude, claude2)      Codex
+   hooks ──► spool/*.jsonl       rollout files
+   statusline ──► quota/*.json        │
+        │                             │
+        ▼                             ▼
+ ┌──────────────────────── hub (127.0.0.1:7077) ────────────────────────┐
+ │ ingest + collector ──► hub.db (runs, events, quota, approvals,      │
+ │                                route_decisions, run_embeddings)     │
+ │ router: rules.json ► similar runs ► emptiest account; risk ► approval│
+ │ workers: claude -p / codex exec, worktree per writing run           │
+ │ api + SSE ──► panel          /route /dispatch ◄── MCP bridge (stdio)│
+ └──────────────────────────────────────────────────────────────────────┘
+        ▲                                   ▲
+   evals/routing (accuracy)        evals/quality (Codex scores)
+```
+
+| Area | Where it lives |
+|------|----------------|
+| Context | `context/` and `npm run sync:context` (global CLAUDE.md, AGENTS.md, on-demand skills) |
+| Harness | `scripts/hooks/` (events, subagent policy, statusline), `hub/ingest.mjs`, `hub/collector.mjs` |
+| Agents and MCP | `agents/`, `hub/router.mjs`, `hub/workers.mjs`, `hub/mcp.mjs` |
+| Evaluation | `evals/routing/`, `evals/quality/` |
+| Retrieval | `hub/retrieval.mjs`, `hub/bm25.mjs`, `hub/embed.mjs` |
 
 ---
 
@@ -229,8 +271,10 @@ agents/<domain>/*.md   source of truth (one file per agent)
 context/               source for global CLAUDE.md / AGENTS.md and on-demand skills
 scripts/               build · sync · sync-context · sync-hooks · sync-mcp · hub-autostart · skills-inventory · quota · cli · lib
 scripts/hooks/         Claude Code hooks and statusline (events, policy, state, statusline)
-hub/                   local hub: server, cli, db, ingest, collector, router, workers, MCP bridge
-routing/rules.json     task kind → account rules for the router
+hub/                   local hub: server, cli, db, ingest, collector, router, workers, MCP bridge, retrieval
+hub/panel/             panel page (HTML, JS, CSS)
+routing/rules.json     task kind → account rules, cost weights, quality and retrieval settings
+evals/                 routing accuracy (routing/) and Codex outcome scoring (quality/)
 tests/                 node:test suite (npm test)
 dist/codex/*.toml      generated Codex agents (committed)
 dist/registry.json     generated roster
