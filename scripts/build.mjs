@@ -8,8 +8,8 @@ import path from 'node:path';
 import { ROOT, loadAgents, renderCodex, toSnake } from './lib.mjs';
 import { loadContext, renderContext, approxTokens, findBannedDashes, listContextFiles } from './context.mjs';
 
-// Task 4 flips this to true: banned dashes in context/** then fail the build.
-const STRICT_DASHES = false;
+// Banned dashes in context/** then fail the build.
+const STRICT_DASHES = true;
 
 const CODEX_OUT = path.join(ROOT, 'dist', 'codex');
 

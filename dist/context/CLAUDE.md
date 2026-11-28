@@ -1,94 +1,46 @@
 <!-- agent-os: managed file. Kaynak: agent-os/context, sonra npm run sync:context -->
-<!-- agent-os core context: shared instructions for every target. Empty for now. -->
+# Junk dosya yasağı (her proje, her görev)
 
-# No junk files (applies to every project, every task)
+Junk = kullanıcının istemediği her dosya.
 
-Junk = any file that is not part of what the user asked for.
+- Özet, rapor, analiz, plan, changelog `.md` dosyası yazma; sohbette raporla. Doküman sadece kullanıcı dosya isterse.
+- Tek seferlik script (`test_x.py`, `check.js`, `debug.py`) bırakma; gerekirse scratchpad'e yaz.
+- Yedek kopya (`.old`, `.bak`, `dosya copy.ts`, `index_v2.html`) üretme; git yedektir.
+- Geçici çıktıyı (`out.txt`, `result.json`, `*.log`, ekran görüntüsü, dump) projeye yazma; scratchpad.
+- Yeni dosya yerine mevcut dosyayı düzenle. Kod `src/`, `tests/`, `scripts/`, `config/` altına gider, repo köküne değil.
 
-- NEVER create summary / report / analysis / plan / changelog `.md` files. Report in chat instead. Only write docs if the user explicitly asks for a file.
-- NEVER leave one-off scripts behind (`test_x.py`, `check.js`, `debug.py`, `migrate_once.sh`). If a throwaway script is needed, write it in the scratchpad dir, not the project.
-- NEVER create backup copies (`file.old`, `file.bak`, `file copy.ts`, `index_v2.html`). Git is the backup.
-- NEVER write temp output to the project (`out.txt`, `result.json`, `*.log`, screenshots, dumps). Scratchpad only.
-- Prefer editing an existing file over creating a new one. New file = new mess to justify.
-- Root directories stay clean: new code goes in `src/`, `tests/`, `scripts/`, `config/` — never the repo root.
+## Zorunlu son temizlik
 
-## Mandatory end-of-task sweep
+İş bitmeden önce: 1) oluşturulan ve değiştirilen dosyaları listele, 2) her birini istekle karşılaştır, 3) deliverable olmayanı sil, 4) tek satır sonuç yaz: `Junk kontrolü: temiz (3 dosya değişti, hepsi deliverable)`. Silinemeyen dosyayı (kullanıcı isteyebilir) açıkça söyle.
 
-Before reporting a task complete, ALWAYS:
-1. List every file created or modified during the task.
-2. Check each one against the request: is this file part of the deliverable?
-3. Delete anything that is not — throwaway scripts, temp output, unrequested docs, backup copies.
-4. State the result in one line, e.g. `Junk kontrolü: temiz (3 dosya değişti, hepsi deliverable)`.
+## Bağlam limiti: 200k'da devir teslim
 
-If a file cannot be deleted (user might want it), say so explicitly instead of silently leaving it.
+Bağlam ~200k token'a ulaşınca işi orada kes; yeni araç çağrısı açma. Arka plan işlerini durdur, `docs/handoff/YYYY-AA-GG-<konu>.md` yaz (klasör yoksa oluştur; özet .md yasağının tek istisnası, junk sayılmaz, temizlikte silinmez), sohbette tek satır söyle: dosya yolu ve "yeni konuşmada bununla devam et".
 
-# graphify
-- **graphify** (`~/.claude/skills/graphify/SKILL.md`) - any input to knowledge graph. Trigger: `/graphify`
-When the user types `/graphify`, invoke the Skill tool with `skill: "graphify"` before doing anything else.
+Dosya bu sırayla: Görev (kullanıcının kendi cümleleri), Tamamlananlar (dosya ve neden), Kök nedenler (sonuç ve belirleyici kanıt), Yarım kalan (son komut ve hata), Sonraki adımlar (numaralı, kopyalanabilir komutlu), Denenip işe yaramayanlar. Dosya kendi kendine yetsin; "yukarıda konuştuğumuz gibi" yasak.
 
-## Context Navigation
-When you need to understand the codebase, docs, or any files in this project:
-1. ALWAYS query the knowledge graph first: `/graphify query "your question"`
-2. Only read raw files if I explicitly say "read the file" or "look at the raw file"
-3. Use `graphify-out/wiki/index.md` as your navigation entrypoint for browsing structure
+## Yazım kuralı
 
-# Context limiti — 200k'da devir teslim (her proje, her görev)
+Uzun tire (U+2014) ve orta tire (U+2013) kullanma: sohbet, e-posta, commit mesajı, kod yorumu, doküman, hepsi dahil. Yerine virgül, iki nokta, nokta veya parantez koy; cümleyi yeniden kur, kısa tire koyup geçme.
 
-Bağlam penceresi ~200k token'a ulaştığında işi ORADA kes. Yarım kalan adımı
-zorlama, yeni araç çağrısı açma, "bir tane daha deneyeyim" yapma.
+## graphify
 
-Sırasıyla:
-1. Devam eden arka plan işlerini durdur veya durumlarını not al.
-2. Devir teslim dosyası yaz: `docs/handoff/YYYY-AA-GG-<konu>.md`
-   (klasör yoksa oluştur; bu, yukarıdaki "özet .md yazma" yasağının TEK istisnası).
-3. Sohbette tek satırla söyle: dosya yolu + "yeni konuşmada bununla devam et".
+Projede `graphify-out/` varsa: önce `/graphify query` kullan, ham dosyayı ancak kullanıcı açıkça isterse oku, gezinmeye `graphify-out/wiki/index.md`'den başla.
 
-Devir teslim dosyası şunları içerir, bu sırayla:
-- **Görev** — kullanıcının orijinal isteği, kendi cümleleriyle.
-- **Tamamlananlar** — ne yapıldı, hangi dosyalar değişti (yol + tek satır neden).
-- **Kök nedenler / bulgular** — teşhis edilen sorunlar ve kanıtları. Sonucu yaz,
-  arama sürecini değil. Komut çıktısı gerekiyorsa sadece belirleyici satırı al.
-- **Yarım kalan** — tam olarak nerede kesildi, son çalıştırılan komut, son hata.
-- **Sonraki adımlar** — numaralı, çalıştırılabilir. Her adım kopyalanabilir komut
-  içersin. Tahmin değil, denenmiş bilgi.
-- **Denenip işe yaramayanlar** — yeni oturum aynı çıkmaza girmesin.
+## Artifact yasağı
 
-Dosya kendi kendine yetsin: yeni oturum bu sohbeti hiç görmemiş gibi okuyup
-devam edebilmeli. "Yukarıda konuştuğumuz gibi" tarzı referans yasak.
+Kullanıcı açıkça "artifact" demedikçe Artifact aracıyla bir şey yayınlama. HTML, deck, rapor, sayfa yerel dosya olarak kaydedilir, SendUserFile ile gösterilir. "Link ver", "paylaşılabilir yap" izin değildir; sor.
 
-Devir teslim dosyaları junk değildir; son temizlik taramasında silinmez.
+## Alt ajan sınırı
 
-# Yazım kuralı (her proje, her çıktı)
+Aynı anda en fazla 2 Claude alt ajanı, `model: "sonnet"`, normal düşünme seviyesi; Opus ve yüksek effort sadece kullanıcı açıkça isterse. Fazlası Codex'e gider (kod, inceleme, ikinci görüş). Ekran görüntüsüyle tıklama testi yapan ajan açma; metin tabanlı kontrol kullan (read_page, ağ istekleri). Sebep: beş paralel Opus ajanı 5 saatlik kotayı tek işte bitirdi.
 
-Uzun tire (—) ve orta tire (–) kullanma. Sohbet cevapları, hazırlanan e-postalar, commit mesajları, kod yorumları, dokümanlar: hepsi dahil. Yerine virgül, iki nokta, nokta veya parantez kullan; uzun tirenin durduğu yere kısa tire koyup geçme, cümleyi yeniden kur.
+Uygulama planı 3 veya daha fazla birbirinden bağımsız görev içeriyorsa, kullanıcı aksini söylemedikçe superpowers:subagent-driven-development ile yürüt; Claude tarafında en fazla 2 sonnet alt ajanı, fazlası Codex.
 
-# Artifact yasağı (her proje, her görev)
+İkinci görüş ve paralel kod işi için codex skill'ini kullan.
 
-Kullanıcı açıkça "artifact" demedikçe Artifact aracıyla hiçbir şey yayınlama. HTML, deck, rapor, sayfa: hepsi yerel dosya olarak kaydedilir ve SendUserFile ile gösterilir. "Link ver", "paylaşılabilir yap" gibi ifadeler de artifact izni değildir; sor.
+## Hesap devri
 
-# OmniRoute kapalı (18 Kas 2026)
+Limit dolunca zincir: `claude` → `claude2` → Codex. Reaktif devir `StopFailure` hook'unda kurulu; ayrıntı `devret` skill'inde.
 
-OmniRoute, `ajan`, `ucuz` ve `claude-yedek` kapatıldı: ücretli Gemini API faturası çıkarıyordu ve kullanıcı çıktısını beğenmedi. Bunları çağırma, önerme; çağrılırsa hemen hata verip çıkarlar. Eski proje hafızalarında geçen `ajan`/`ucuz` talimatları da geçersiz.
-
-# Claude alt ajanı sınırı (kesin kural, 19 Eki 2026)
-
-Aynı anda en fazla 2 Claude alt ajanı, `model: "sonnet"`, normal düşünme seviyesi; Opus ve yüksek effort sadece kullanıcı açıkça isterse. Fazlası Codex'e gider (kod yazan iş de, inceleme ve ikinci görüş de). Ekran görüntüsüyle tıklama testi yapan Claude ajanı açma; metin tabanlı kontrol (read_page, ağ istekleri) kullan. Sebep: beş paralel Opus ajanı 5 saatlik kotayı tek işte bitirdi.
-
-# Codex: ikinci agent (her proje)
-
-`codex` Codex CLI'ını çalıştırır (ChatGPT üyeliğini harcar, iş başı 1 ila 3 dakika; dosya okur, kod yazar, komut çalıştırır).
-
-- İkinci görüş (ana kullanım): önemli veya riskli değişiklikten sonra salt okunur inceleme, sadece son mesajı oku:
-  `codex exec -s read-only --skip-git-repo-check --ephemeral -C <klasör> -o <scratchpad>/codex.md "<talimat>" > /dev/null 2>&1`
-  Bulguları kendin doğrula, kullanıcıya hangisini neden aldığını söyle.
-- Paralel iş: net tanımlı, dosya kapsamı belli, senin o an dokunmadığın iş; `-s workspace-write` ile arka planda, bitince diff'i sen incele.
-- Verme: küçük işler, gizli veri, senin düzenlediğin dosyalar, commit/push/dış mesaj. Hata verirse tekrar deneme, tek satırla söyle.
-
-# Otomatik hesap devri (her proje)
-
-Limit dolunca iş sıradaki agent'a geçer: `claude` (ana hesap) → `claude2` (`~/.claude-hesap2`) → Codex. Mekanizmanın ayrıntısı `devret` skill'inde.
-
-- Reaktif (kurulu, sana iş düşmez): `StopFailure` hook'u (`rate_limit|billing_error`) `~/.claude/fallback/devir-otomatik.mjs`'i çalıştırır. Log: `~/.claude/handoff/otomatik-devir.log`.
-- Proaktif (sadece `mcp__ccd_session_mgmt__get_usage` olan masaüstü oturumlarında; ToolSearch ile yükle): yeni iş isteğinin başında ve uzun işlerde yaklaşık her 30 araç çağrısında kontrol et. Yalnızca 5 saatlik pencere %85 veya üstündeyse sormadan `/devret otomatik` çalıştır. Haftalık pencere devir sebebi değil: işe devam et, yüzdeyi tek satırla söyle.
-- Kısa soru cevapta devretme, kotanın yüzdesini tek satırla söyle. Kullanıcı "devretme" derse o oturumda proaktif kuralı uygulama.
-- Kullanıcı devrettiği işi sorduğunda, devirden sonra iş beklerken veya devraldıktan sonra ilk iş `/devret durum` (`node C:/Users/Lenovo/.claude/fallback/devir-durum.mjs`).
+Proaktif (sadece `mcp__ccd_session_mgmt__get_usage` olan oturumlarda, ToolSearch ile yükle): yeni iş başında ve uzun işte yaklaşık her 30 araç çağrısında bak; 5 saatlik pencere %85 veya üstündeyse sormadan `/devret otomatik`. Haftalık pencere sebep değil, yüzdeyi tek satırla söyle. Kısa soruda devretme. Kullanıcı "devretme" derse o oturumda uygulama. Devredilen işi sorarsa `/devret durum`.
