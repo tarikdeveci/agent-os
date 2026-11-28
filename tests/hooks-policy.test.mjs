@@ -9,7 +9,7 @@ import { decide } from '../scripts/hooks/policy.mjs';
 import { markStart } from '../scripts/hooks/state.mjs';
 
 const HOOK = fileURLToPath(new URL('../scripts/hooks/policy-agent.mjs', import.meta.url));
-const registry = new Map([['implementer', 'sonnet'], ['researcher', 'sonnet']]);
+const registry = new Map([['implementer', 'sonnet'], ['researcher', 'sonnet'], ['tech-lead', 'opus']]);
 const ctx = (running = 0) => ({ running, registry });
 const base = { description: 'do thing', prompt: 'please do the thing', subagent_type: 'implementer' };
 
@@ -20,6 +20,9 @@ const table = [
   ['rule order: running beats opus', { ...base, model: 'opus' }, 2, 'deny', /en fazla 2 Claude/],
   ['opus without marker denies', { ...base, model: 'opus' }, 0, 'deny', /\[opus-onayli\]/],
   ['opus with marker allows', { ...base, model: 'opus', prompt: 'x [opus-onayli]' }, 0, 'allow'],
+  ['registry opus without model and marker denies', { ...base, subagent_type: 'tech-lead' }, 0, 'deny', /\[opus-onayli\]/],
+  ['registry opus with marker allows', { ...base, subagent_type: 'tech-lead', prompt: 'x [opus-onayli]' }, 0, 'allow'],
+  ['registry sonnet without model allows', { ...base, subagent_type: 'implementer' }, 0, 'allow'],
   ['sonnet explicit allows', { ...base, subagent_type: 'general-purpose', model: 'sonnet' }, 0, 'allow'],
   ['registry agent without model allows', { ...base }, 0, 'allow'],
   ['general-purpose without model denies', { ...base, subagent_type: 'general-purpose' }, 0, 'deny', /sabit modeli yok/],

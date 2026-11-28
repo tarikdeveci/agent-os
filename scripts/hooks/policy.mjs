@@ -21,7 +21,8 @@ export function decide(toolInput, ctx) {
     return { decision: 'deny', reason: 'Aynı anda en fazla 2 Claude alt ajanı çalışabilir. Fazlasını codex exec ile Codex\'e ver ya da birinin bitmesini bekle.' };
   }
 
-  if (input.model === 'opus' && !prompt.includes(OPUS_MARKER)) {
+  const model = input.model || registry.get(type);
+  if (model === 'opus' && !prompt.includes(OPUS_MARKER)) {
     return { decision: 'deny', reason: `Opus sadece kullanıcı açıkça isterse. Kullanıcı istediyse prompt'a ${OPUS_MARKER} ekleyip tekrar çağır.` };
   }
 

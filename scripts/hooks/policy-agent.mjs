@@ -43,4 +43,4 @@ async function main() {
 }
 
 try { await main(); } catch (e) { log({ decision: 'allow', error: String(e && e.message || e) }); }
-process.exit(0);
+process.exitCode = 0;
