@@ -118,3 +118,33 @@ test('pruneEvents drops events older than 90 days', async () => {
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM events').get().n, 1);
   db.close();
 });
+
+test('hub worker sessions are not mirrored; a turn end closes a session; a lost subagent stops', async () => {
+  const home = fakeHome();
+  const db = await openDb(':memory:');
+  try {
+    const sources = defaultSources(home);
+    // A hub run owns sess-b: its transcript must not become a second, "running" row.
+    db.prepare("INSERT INTO runs (id, source, method, status, session_id, created_at) VALUES ('hub-1', 'hub', 'worker', 'done', 'sess-b', 't')").run();
+    await collectTranscripts(db, sources);
+    assert.equal(db.prepare("SELECT COUNT(*) n FROM runs WHERE id = 'cs:sess-b'").get().n, 0);
+    // sess-a was just written, so it looks running until its last hook event says the turn ended.
+    assert.equal(db.prepare("SELECT status FROM runs WHERE id = 'cs:sess-a'").get().status, 'running');
+    const ev = db.prepare("INSERT INTO events (ts, account, event, session_id, source_key, data) VALUES (?, 'claude', ?, 'sess-a', ?, '{}')");
+    ev.run(new Date().toISOString(), 'Stop', 'k1');
+    await collectTranscripts(db, sources);
+    assert.equal(db.prepare("SELECT status FROM runs WHERE id = 'cs:sess-a'").get().status, 'done');
+    // A new prompt after the Stop makes the last event a non-end again.
+    ev.run(new Date(Date.now() + 1000).toISOString(), 'UserPromptSubmit', 'k2');
+    db.prepare("UPDATE runs SET status = 'running' WHERE id = 'cs:sess-a'").run();
+    await collectTranscripts(db, sources);
+    assert.equal(db.prepare("SELECT status FROM runs WHERE id = 'cs:sess-a'").get().status, 'running');
+    // A subagent of a finished parent that never sent SubagentStop.
+    const old = new Date(Date.now() - 3600000).toISOString();
+    db.prepare("INSERT INTO runs (id, source, method, status, session_id, agent_id, parent_id, started_at) VALUES ('sa:x:1', 'collector', 'subagent', 'running', 'x', '1', 'cs:x', ?)").run(old);
+    db.prepare("INSERT INTO runs (id, source, method, status, session_id, agent_id, parent_id, started_at) VALUES ('sa:sess-a:2', 'collector', 'subagent', 'running', 'sess-a', '2', 'cs:sess-a', ?)").run(old);
+    await collectTranscripts(db, sources);
+    assert.equal(db.prepare("SELECT status FROM runs WHERE id = 'sa:x:1'").get().status, 'stopped');
+    assert.equal(db.prepare("SELECT status FROM runs WHERE id = 'sa:sess-a:2'").get().status, 'running', 'parent still running');
+  } finally { db.close(); rmSync(home, { recursive: true, force: true }); }
+});

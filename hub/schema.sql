@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_ts ON events (ts);
 CREATE INDEX IF NOT EXISTS events_run ON events (run_id);
+CREATE INDEX IF NOT EXISTS events_session ON events (session_id, ts);
 
 CREATE TABLE IF NOT EXISTS quota_snapshots (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,

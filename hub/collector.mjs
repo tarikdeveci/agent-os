@@ -10,7 +10,11 @@ import { getMeta, setMeta } from './db.mjs';
 const MAX_READ = 2 * 1024 * 1024;
 const TASK_CHARS = 200;
 const WINDOW_DAYS = 7;
-const ACTIVE_MS = 30 * 60 * 1000;
+// A session counts as running only while its transcript keeps changing and its last hook
+// event is not a turn end. Hub workers have their own run row, so their session is not listed.
+const ACTIVE_MS = 5 * 60 * 1000;
+const SUBAGENT_STALE_MS = 30 * 60 * 1000;
+const TURN_END = "('Stop', 'SessionEnd', 'StopFailure')";
 
 export function defaultSources(home = process.env.AGENT_OS_TARGET_HOME || os.homedir()) {
   return [
@@ -136,6 +140,7 @@ export async function collectTranscripts(db, sources = defaultSources(), now = D
   // Hook events know the real account; the dir does not when accounts share one.
   const accountOf = db.prepare(`SELECT account FROM events WHERE session_id = ? AND account IS NOT NULL
     ORDER BY ts DESC LIMIT 1`);
+  const hubOwned = db.prepare("SELECT 1 FROM runs WHERE source = 'hub' AND (session_id = ? OR resume_session = ?) LIMIT 1");
   const since = now - WINDOW_DAYS * 86400000;
   const dirs = new Set();
   for (const src of sources) {
@@ -153,6 +158,7 @@ export async function collectTranscripts(db, sources = defaultSources(), now = D
         const info = src.kind === 'codex' ? parseCodex(text) : parseClaude(text);
         const session = info.session || path.basename(f.p).replace(/\.jsonl(\.zst)?$/, '');
         const id = src.kind === 'codex' ? `cx:${session}` : `cs:${session}`;
+        if (hubOwned.get(session, session)) { setMeta(db, key, f.mtime); continue; }
         const account = src.kind === 'codex' ? 'codex' : (accountOf.get(session)?.account || src.account);
         const status = now - f.mtime < ACTIVE_MS ? 'running' : 'done';
         upsert.run(id, account, account, status, projectOf(info.cwd), session, f.p, info.task,
@@ -164,7 +170,15 @@ export async function collectTranscripts(db, sources = defaultSources(), now = D
   }
   // A file only gets re-read when it changes, so a session that went quiet would stay "running".
   db.prepare(`UPDATE runs SET status = 'done' WHERE source = 'collector' AND method = 'session' AND status = 'running'
-    AND ended_at < ?`).run(new Date(now - ACTIVE_MS).toISOString());
+    AND (ended_at < ? OR (SELECT e.event FROM events e WHERE e.session_id = runs.session_id AND e.agent_id IS NULL
+      ORDER BY e.ts DESC, e.id DESC LIMIT 1) IN ${TURN_END})`).run(new Date(now - ACTIVE_MS).toISOString());
+  // Rows mirrored before their hub run learned the session id.
+  db.prepare(`DELETE FROM runs WHERE source = 'collector' AND method = 'session' AND session_id IN
+    (SELECT session_id FROM runs WHERE source = 'hub' AND session_id IS NOT NULL)`).run();
+  // A subagent whose SubagentStop never came (killed, limit hit) must not stay "running" forever.
+  db.prepare(`UPDATE runs SET status = 'stopped', summary = COALESCE(summary, 'bitis olayi gelmedi')
+    WHERE method = 'subagent' AND status = 'running' AND started_at < ?
+    AND NOT EXISTS (SELECT 1 FROM runs p WHERE p.id = runs.parent_id AND p.status = 'running')`).run(new Date(now - SUBAGENT_STALE_MS).toISOString());
   // Subagent rows ingested before parents were linked.
   db.prepare(`UPDATE runs SET parent_id = 'cs:' || session_id WHERE method = 'subagent' AND parent_id IS NULL
     AND session_id IS NOT NULL`).run();
