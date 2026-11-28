@@ -1,0 +1,99 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createHub, ensureToken, tokenPath, hubPort, DEFAULT_PORT } from '../hub/server.mjs';
+import { openDb } from '../hub/db.mjs';
+import { baseRoutes } from '../hub/cli.mjs';
+
+const CLI = fileURLToPath(new URL('../hub/cli.mjs', import.meta.url));
+
+function tmp() { return mkdtempSync(path.join(os.tmpdir(), 'agent-os-hubsrv-')); }
+
+function request(port, p, { host, token } = {}) {
+  return new Promise((resolve, reject) => {
+    const headers = { host: host || `127.0.0.1:${port}` };
+    if (token) headers.authorization = `Bearer ${token}`;
+    http.get({ host: '127.0.0.1', port, path: p, headers }, (res) => {
+      let body = '';
+      res.on('data', (c) => { body += c; });
+      res.on('end', () => resolve({ status: res.statusCode, body: body ? JSON.parse(body) : null }));
+    }).on('error', reject);
+  });
+}
+
+async function withHub(fn) {
+  const home = tmp();
+  const db = await openDb(':memory:');
+  const hub = createHub({ home, port: 0, routes: baseRoutes(db) });
+  const port = await hub.listen();
+  try { await fn({ home, port, token: ensureToken(home), db }); } finally {
+    await hub.close(); db.close(); rmSync(home, { recursive: true, force: true });
+  }
+}
+
+test('ensureToken creates a 64-hex token once and reuses it', () => {
+  const home = tmp();
+  try {
+    const a = ensureToken(home);
+    assert.match(a, /^[0-9a-f]{64}$/);
+    assert.equal(ensureToken(home), a);
+    assert.equal(readFileSync(tokenPath(home), 'utf8').trim(), a);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('hubPort reads AGENT_OS_HUB_PORT and falls back on bad values', () => {
+  assert.equal(hubPort({ AGENT_OS_HUB_PORT: '7100' }), 7100);
+  assert.equal(hubPort({ AGENT_OS_HUB_PORT: 'abc' }), DEFAULT_PORT);
+  assert.equal(hubPort({}), DEFAULT_PORT);
+});
+
+test('/health answers without a token', () => withHub(async ({ port }) => {
+  const r = await request(port, '/health');
+  assert.equal(r.status, 200);
+  assert.equal(r.body.ok, true);
+}));
+
+test('/runs needs the bearer token', () => withHub(async ({ port, token, db }) => {
+  assert.equal((await request(port, '/runs')).status, 401);
+  assert.equal((await request(port, '/runs', { token: 'f'.repeat(64) })).status, 401);
+  db.prepare("INSERT INTO runs (id, source, status, started_at) VALUES ('r1', 'hub', 'queued', '2026-11-28T10:00:00Z')").run();
+  const ok = await request(port, '/runs', { token });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body[0].id, 'r1');
+}));
+
+test('unknown paths stay 401 without a token, 404 with one', () => withHub(async ({ port, token }) => {
+  assert.equal((await request(port, '/nope')).status, 401);
+  assert.equal((await request(port, '/nope', { token })).status, 404);
+}));
+
+test('a foreign Host header is refused (DNS rebinding guard)', () => withHub(async ({ port, token }) => {
+  assert.equal((await request(port, '/health', { host: `evil.example:${port}` })).status, 421);
+  assert.equal((await request(port, '/runs', { host: `localhost:${port}`, token })).status, 200);
+}));
+
+test('cli start, status and stop manage a detached hub', () => {
+  const home = tmp();
+  const env = { ...process.env, AGENT_OS_HOME: home, AGENT_OS_HUB_PORT: String(17000 + (process.pid % 2000)) };
+  const run = (cmd) => spawnSync(process.execPath, [CLI, cmd], { env, encoding: 'utf8', timeout: 15000 });
+  try {
+    assert.equal(run('status').status, 1);
+    const s = run('start');
+    assert.equal(s.status, 0, s.stderr);
+    assert.match(s.stdout, /hub basladi/);
+    assert.ok(existsSync(path.join(home, 'hub.pid')));
+    assert.match(run('start').stdout, /zaten calisiyor/);
+    assert.equal(run('status').status, 0);
+    assert.match(run('stop').stdout, /durduruldu/);
+    assert.equal(run('status').status, 1);
+    assert.ok(!existsSync(path.join(home, 'hub.pid')));
+  } finally {
+    run('stop');
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});

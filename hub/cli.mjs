@@ -1,0 +1,130 @@
+#!/usr/bin/env node
+// agent-os hub lifecycle: start (detached), run (foreground), status, stop.
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { agentOsHome } from '../scripts/hooks/state.mjs';
+import { createHub, hubPort, sendJson, HOST } from './server.mjs';
+import { openDb } from './db.mjs';
+
+const SELF = fileURLToPath(import.meta.url);
+
+export function pidPath(home = agentOsHome()) {
+  return path.join(home, 'hub.pid');
+}
+
+export function readPidFile(home = agentOsHome()) {
+  try {
+    const info = JSON.parse(fs.readFileSync(pidPath(home), 'utf8'));
+    return Number.isInteger(info.pid) && Number.isInteger(info.port) ? info : null;
+  } catch { return null; }
+}
+
+function alive(pid) {
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+
+async function health(port) {
+  try {
+    const r = await fetch(`http://${HOST}:${port}/health`, { signal: AbortSignal.timeout(1500) });
+    return r.ok ? await r.json() : null;
+  } catch { return null; }
+}
+
+// A pid file only counts when that pid is alive and answers /health as itself.
+export async function runningHub(home = agentOsHome()) {
+  const info = readPidFile(home);
+  if (!info || !alive(info.pid)) return null;
+  const h = await health(info.port);
+  return h && h.pid === info.pid ? info : null;
+}
+
+export function baseRoutes(db) {
+  return [
+    {
+      method: 'GET',
+      path: '/runs',
+      handler: (req, res, m, url) => {
+        const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 50, 1), 500);
+        sendJson(res, 200, db.prepare('SELECT * FROM runs ORDER BY started_at DESC LIMIT ?').all(limit));
+      },
+    },
+  ];
+}
+
+export async function runForeground({ home = agentOsHome(), port = hubPort() } = {}) {
+  const db = await openDb(path.join(home, 'hub.db'));
+  const hub = createHub({ home, port, routes: baseRoutes(db) });
+  const bound = await hub.listen();
+  const file = pidPath(home);
+  fs.writeFileSync(file, JSON.stringify({ pid: process.pid, port: bound, started_at: new Date().toISOString() }));
+  const cleanup = () => {
+    try { if (readPidFile(home)?.pid === process.pid) fs.unlinkSync(file); } catch { /* ignore */ }
+  };
+  process.on('exit', cleanup);
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) {
+    process.on(sig, () => { hub.close().finally(() => { db.close(); process.exit(0); }); });
+  }
+  return { hub, db, port: bound };
+}
+
+async function start(home) {
+  const existing = await runningHub(home);
+  if (existing) {
+    console.log(`hub zaten calisiyor: http://${HOST}:${existing.port} (pid ${existing.pid})`);
+    return 0;
+  }
+  try { fs.unlinkSync(pidPath(home)); } catch { /* none */ }
+  fs.mkdirSync(home, { recursive: true });
+  const log = fs.openSync(path.join(home, 'hub.log'), 'a');
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', SELF, 'run'], {
+    detached: true, windowsHide: true, stdio: ['ignore', log, log], env: process.env,
+  });
+  child.unref();
+  fs.closeSync(log);
+  for (let i = 0; i < 50; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    const info = await runningHub(home);
+    if (info) {
+      console.log(`hub basladi: http://${HOST}:${info.port} (pid ${info.pid})`);
+      return 0;
+    }
+  }
+  console.error(`hub baslamadi, log: ${path.join(home, 'hub.log')}`);
+  return 1;
+}
+
+async function status(home) {
+  const info = await runningHub(home);
+  if (!info) { console.log('hub calismiyor'); return 1; }
+  console.log(`hub calisiyor: http://${HOST}:${info.port} (pid ${info.pid}, baslangic ${info.started_at})`);
+  return 0;
+}
+
+async function stop(home) {
+  const info = await runningHub(home);
+  if (!info) {
+    try { fs.unlinkSync(pidPath(home)); } catch { /* none */ }
+    console.log('hub zaten calismiyor');
+    return 0;
+  }
+  try { process.kill(info.pid); } catch { /* already gone */ }
+  for (let i = 0; i < 30 && alive(info.pid); i++) await new Promise((r) => setTimeout(r, 100));
+  try { fs.unlinkSync(pidPath(home)); } catch { /* removed by the hub */ }
+  console.log(`hub durduruldu (pid ${info.pid})`);
+  return 0;
+}
+
+async function main() {
+  const cmd = process.argv[2] || 'status';
+  const home = agentOsHome();
+  if (cmd === 'run') { await runForeground({ home }); return; }
+  const fn = { start, status, stop }[cmd];
+  if (!fn) { console.error('kullanim: hub/cli.mjs start|status|stop|run'); process.exit(2); }
+  process.exitCode = await fn(home);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === SELF) {
+  main().catch((err) => { console.error(err?.stack || err); process.exit(1); });
+}
