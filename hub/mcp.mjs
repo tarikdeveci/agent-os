@@ -108,7 +108,7 @@ const reply = (id, result) => ({ jsonrpc: '2.0', id, result });
 const fail = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
 
 /** One JSON-RPC message in, one response (or null for notifications) out. */
-export async function handle(msg, call) {
+export async function handle(msg, call, env = process.env) {
   if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
     return fail(msg?.id ?? null, -32600, 'invalid request');
   }
@@ -133,6 +133,10 @@ export async function handle(msg, call) {
     }
     if ('run_id' in args && !new RegExp(RUN_ID.pattern).test(String(args.run_id))) {
       return reply(id, { content: [{ type: 'text', text: 'gecersiz run_id' }], isError: true });
+    }
+    // A hub worker must never approve work, its own or another's: approval is the human's gate.
+    if (tool.name === 'approve_run' && env.AGENT_OS_RUN_ID) {
+      return reply(id, { content: [{ type: 'text', text: 'bir hub iscisi onay veremez; onayi panelden ya da kendi oturumundan kullanici verir' }], isError: true });
     }
     const out = await call(...tool.call(args));
     return reply(id, { content: [{ type: 'text', text: out.text }], isError: !out.ok });

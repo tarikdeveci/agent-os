@@ -73,7 +73,7 @@ test('tools reach a live hub: quota, route, runs, approve and input checks', asy
   ensureToken(home);
   writeFileSync(path.join(home, 'hub.pid'), JSON.stringify({ pid: process.pid, port }));
   const call = httpCaller(home);
-  const tool = async (name, args) => (await handle(msg(1, 'tools/call', { name, arguments: args }), call)).result;
+  const tool = async (name, args) => (await handle(msg(1, 'tools/call', { name, arguments: args }), call, {})).result;
   try {
     assert.equal(hubTarget(home).port, port);
     const q = await tool('get_quota', {});
@@ -98,4 +98,16 @@ test('tools reach a live hub: quota, route, runs, approve and input checks', asy
     assert.equal((await handle(msg(2, 'tools/call', { name: 'yok' }), call)).error.code, -32602);
     assert.equal(await handle({ jsonrpc: '2.0', method: 'notifications/x' }, call), null);
   } finally { await hub.close(); db.close(); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a hub worker cannot approve through MCP; a user session can', async () => {
+  const calls = [];
+  const call = async (...a) => { calls.push(a); return { ok: true, text: '{}' }; };
+  const ask = { name: 'approve_run', arguments: { run_id: 'hub-20261128000000-abcdef', approve: true } };
+  const worker = (await handle(msg(1, 'tools/call', ask), call, { AGENT_OS_RUN_ID: 'hub-x' })).result;
+  assert.equal(worker.isError, true);
+  assert.equal(calls.length, 0);
+  const user = (await handle(msg(2, 'tools/call', ask), call, {})).result;
+  assert.equal(user.isError, false);
+  assert.equal(calls.length, 1);
 });

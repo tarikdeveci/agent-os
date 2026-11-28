@@ -17,6 +17,10 @@ const EVENT_CHARS = 20000; // the panel rebuilds the conversation from these lin
 const SUMMARY_CHARS = 500;
 const STDERR_KEEP = 2000;
 export const LIMITS = { claude: 2, codex: 2 };
+// A hung worker would hold a pool slot forever.
+export const WORKER_TIMEOUT_MS = (Number(process.env.AGENT_OS_WORKER_TIMEOUT_MIN) || 30) * 60000;
+// Secrets in the hub's env (GitHub, cloud, npm tokens) are not the worker's business.
+const SECRET_ENV = /TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIAL/i;
 const FINAL = ['done', 'failed', 'stopped'];
 
 const poolOf = (target) => (target === 'codex' ? 'codex' : 'claude');
@@ -50,6 +54,10 @@ export function writeWorkerQuota(home, account, q) {
     const dir = path.join(home, 'quota');
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, `${account}.json`);
+    // An event that carries one window must not wipe the other one.
+    let prev = {};
+    try { prev = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* first write */ }
+    q = { ...q, five_hour: q.five_hour ?? prev.five_hour ?? null, seven_day: q.seven_day ?? prev.seven_day ?? null };
     const tmp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(q));
     fs.renameSync(tmp, file);
@@ -66,7 +74,7 @@ export function newRunId(now = Date.now()) {
 export function workerEnv(base, target, runId, home = os.homedir()) {
   const env = {};
   for (const [k, v] of Object.entries(base)) {
-    if (!/^(ANTHROPIC_|CLAUDE_)|^CLAUDECODE$/i.test(k)) env[k] = v;
+    if (!/^(ANTHROPIC_|CLAUDE_)|^CLAUDECODE$/i.test(k) && !SECRET_ENV.test(k)) env[k] = v;
   }
   if (target === 'claude2') env.CLAUDE_CONFIG_DIR = path.join(home, '.claude-hesap2');
   env.AGENT_OS_RUN_ID = runId;
@@ -98,7 +106,9 @@ export function workerCommand(run, { env = process.env, home = os.homedir() } = 
     if (run.resume_session) args.push('resume', run.resume_session);
     return { cmd: codexBin(env), args: [...args, '-'] };
   }
-  const args = ['-p', '--output-format', 'stream-json', '--verbose'];
+  // No MCP servers: the account's Slack, Drive or agent-os tools would let a worker post,
+  // write or approve its own run regardless of the tool limits below.
+  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--strict-mcp-config'];
   if (run.model) args.push('--model', run.model);
   if (run.resume_session) args.push('--resume', run.resume_session);
   if (run.sandbox === 'workspace-write') args.push('--permission-mode', 'acceptEdits');
@@ -133,7 +143,7 @@ function summaryOf(o) {
   return null;
 }
 
-export function createWorkers({ db, home, readQuota = readAllQuota, commandFor = workerCommand, limits = LIMITS, env = process.env, userHome = os.homedir(), isWorker = isWorkerPid }) {
+export function createWorkers({ db, home, readQuota = readAllQuota, commandFor = workerCommand, limits = LIMITS, env = process.env, userHome = os.homedir(), isWorker = isWorkerPid, timeoutMs = WORKER_TIMEOUT_MS }) {
   const procs = new Map();
   const st = {
     insertRun: db.prepare(`INSERT INTO runs (id, source, account, target, model, method, status, reason, project, task, cwd, prompt, sandbox, created_at)
@@ -235,6 +245,8 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
       const { cmd, args } = commandFor({ ...run, workdir }, { env, home: userHome });
       const child = spawn(cmd, args, { cwd: workdir, env: workerEnv(env, run.target, run.id, userHome), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
       entry.child = child;
+      entry.timer = setTimeout(() => { entry.timedOut = true; killTree(child.pid); }, timeoutMs);
+      entry.timer.unref?.();
       st.running.run(child.pid ?? null, branch, iso(), run.id);
       child.on('error', (err) => { entry.error = err.message; finish(run, entry, null); });
       child.on('close', (code) => finish(run, entry, code));
@@ -264,8 +276,10 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
   function finish(run, entry, code) {
     if (entry.done) return;
     entry.done = true;
+    clearTimeout(entry.timer);
     procs.delete(run.id);
-    const status = entry.stopped ? 'stopped' : code === 0 ? 'done' : 'failed';
+    const status = entry.stopped ? 'stopped' : code === 0 && !entry.timedOut ? 'done' : 'failed';
+    if (entry.timedOut && !entry.stopped) entry.summary = `zaman asimi: ${Math.round(timeoutMs / 60000)} dk icinde bitmedi`;
     let summary = entry.summary;
     if (status === 'failed' && !summary) summary = entry.error || entry.stderr.trim() || `cikis kodu ${code}`;
     if (status === 'stopped' && !summary) summary = 'kullanici durdurdu';

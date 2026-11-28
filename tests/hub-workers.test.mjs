@@ -59,7 +59,7 @@ test('workerCommand builds claude -p and codex exec with stdin prompts', () => {
   const env = { AGENT_OS_CLAUDE_BIN: 'C', AGENT_OS_CODEX_BIN: 'X' };
   const c = workerCommand({ target: 'claude2', model: 'sonnet', sandbox: 'read-only', workdir: 'W' }, { env });
   assert.equal(c.cmd, 'C');
-  assert.deepEqual(c.args, ['-p', '--output-format', 'stream-json', '--verbose', '--model', 'sonnet', '--disallowedTools', 'Edit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell']);
+  assert.deepEqual(c.args, ['-p', '--output-format', 'stream-json', '--verbose', '--strict-mcp-config', '--model', 'sonnet', '--disallowedTools', 'Edit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell']);
   const w = workerCommand({ target: 'claude', model: null, sandbox: 'workspace-write', workdir: 'W' }, { env });
   assert.ok(w.args.includes('acceptEdits'));
   const x = workerCommand({ target: 'codex', model: null, sandbox: 'workspace-write', workdir: 'W' }, { env });
@@ -216,4 +216,29 @@ test('a worker rate_limit_event writes its account quota file for the router', a
     assert.equal(q.seven_day.used_percentage, 100);
     assert.equal(q.five_hour.used_percentage, 29);
   } finally { s.done(); }
+});
+
+test('workerEnv drops secret-looking variables', () => {
+  const env = workerEnv({ PATH: 'p', GITHUB_TOKEN: 'g', AWS_SECRET_ACCESS_KEY: 'a', NPM_TOKEN: 'n', OPENAI_API_KEY: 'o', GIT_AUTHOR_NAME: 'x' }, 'claude', 'r', 'H');
+  assert.deepEqual(Object.keys(env).sort(), ['AGENT_OS_RUN_ID', 'GIT_AUTHOR_NAME', 'PATH']);
+});
+
+test('a worker past its time limit is killed and fails with a reason', async () => {
+  const s = await setup({ timeoutMs: 1500 });
+  try {
+    const r = s.w.dispatch(research('SLEEP uzun is'));
+    await s.until(() => s.run(r.run_id).status === 'failed', 15000);
+    assert.match(s.run(r.run_id).summary, /zaman asimi/);
+  } finally { s.done(); }
+});
+
+test('worker quota keeps the window an event did not carry', async () => {
+  const { writeWorkerQuota } = await import('../hub/workers.mjs');
+  const home = mkdtempSync(path.join(os.tmpdir(), 'agent-os-wq-'));
+  try {
+    writeWorkerQuota(home, 'claude', { five_hour: { used_percentage: 10, resets_at: 1 }, seven_day: { used_percentage: 50, resets_at: 2 }, ts: 1 });
+    writeWorkerQuota(home, 'claude', { five_hour: { used_percentage: 100, resets_at: 3 }, seven_day: null, ts: 2 });
+    const q = JSON.parse(readFileSync(path.join(home, 'quota', 'claude.json'), 'utf8'));
+    assert.deepEqual([q.five_hour.used_percentage, q.seven_day.used_percentage, q.ts], [100, 50, 2]);
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });
