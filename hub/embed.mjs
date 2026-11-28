@@ -38,13 +38,14 @@ export function runText(r) {
 }
 
 /** Embeds finished runs that have no vector yet. Returns how many were stored (0 when Ollama is off). */
-export async function embedPending(db, { batch = 16, model = EMBED_MODEL, embed = embedTexts } = {}) {
+// A batch is slower than one query (and the first call loads the model), so it gets a longer timeout.
+export async function embedPending(db, { batch = 16, model = EMBED_MODEL, embed = embedTexts, timeoutMs = 30000 } = {}) {
   const rows = db.prepare(`SELECT r.id, r.task, r.prompt, r.summary, r.score FROM runs r
     LEFT JOIN run_embeddings e ON e.run_id = r.id AND e.model = ?
     WHERE e.run_id IS NULL AND r.status IN ('done', 'failed', 'stopped') AND r.task IS NOT NULL
     ORDER BY r.ended_at DESC LIMIT ?`).all(model, batch);
   if (!rows.length) return 0;
-  const vecs = await embed(rows.map(runText), { model });
+  const vecs = await embed(rows.map(runText), { model, timeoutMs });
   if (!vecs) return 0;
   const ins = db.prepare('INSERT OR REPLACE INTO run_embeddings (run_id, model, dim, vec, ts) VALUES (?, ?, ?, ?, ?)');
   const ts = new Date().toISOString();
