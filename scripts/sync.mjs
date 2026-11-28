@@ -8,7 +8,7 @@
 import { mkdir, writeFile, readdir, unlink, readFile, copyFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { ROOT, loadAgents, renderClaude, renderCodex, toSnake } from './lib.mjs';
+import { ROOT, CONTEXT_MARKER, loadAgents, renderClaude, renderCodex, toSnake } from './lib.mjs';
 
 const args = new Set(process.argv.slice(2));
 const dry = args.has('--dry');
@@ -18,9 +18,9 @@ const doCodex = only === 'both' || only === 'codex';
 
 const CLAUDE_DIR = path.join(os.homedir(), '.claude', 'agents');
 const CODEX_DIR = path.join(os.homedir(), '.codex', 'agents');
-const MARKER = 'agent-os: managed file';
-const CLAUDE_TAG = `\n<!-- ${MARKER} — edit the source in the agent-os repo, then re-run \`npm run sync\`. -->\n`;
-const CODEX_TAG = `# ${MARKER} — edit the source in the agent-os repo, then re-run \`npm run sync\`.\n`;
+const MARKER = CONTEXT_MARKER;
+const CLAUDE_TAG = `\n<!-- ${MARKER}. Edit the source in the agent-os repo, then re-run \`npm run sync\`. -->\n`;
+const CODEX_TAG = `# ${MARKER}. Edit the source in the agent-os repo, then re-run \`npm run sync\`.\n`;
 
 const agents = await loadAgents();
 
@@ -80,4 +80,4 @@ if (doClaude) {
   }
 }
 
-console.log(dry ? 'dry run — nothing written.' : 'sync complete.');
+console.log(dry ? 'dry run, nothing written.' : 'sync complete.');
