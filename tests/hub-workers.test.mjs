@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, symlinkSync } from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { openDb } from '../hub/db.mjs';
-import { createWorkers, workerEnv, workerCommand, newRunId, quotaFromRateLimit } from '../hub/workers.mjs';
+import { createWorkers, workerEnv, workerCommand, newRunId, quotaFromRateLimit, claudeBin, codexBin, killTree } from '../hub/workers.mjs';
 import { readFileSync } from 'node:fs';
+import { isInside } from '../hub/worktree.mjs';
 
 // Fake worker: echoes its env, then succeeds, fails or hangs depending on the prompt.
 const FAKE = `let s = '';
@@ -35,7 +36,7 @@ async function setup(opts = {}) {
   writeFileSync(fake, FAKE);
   const db = await openDb(':memory:');
   const env = { ...process.env, ANTHROPIC_BASE_URL: 'http://127.0.0.1:1', CLAUDE_CODE_SESSION_ID: 'parent', CLAUDE_CONFIG_DIR: 'x' };
-  const w = createWorkers({ db, home, readQuota: quota, env, userHome: home,
+  const w = createWorkers({ db, home, readQuota: quota, env, userHome: home, root: os.tmpdir(),
     commandFor: () => ({ cmd: process.execPath, args: [fake] }), ...opts });
   const run = (id) => db.prepare('SELECT * FROM runs WHERE id = ?').get(id);
   const events = (id) => db.prepare('SELECT event, data FROM events WHERE run_id = ? ORDER BY id').all(id);
@@ -241,4 +242,100 @@ test('worker quota keeps the window an event did not carry', async () => {
     const q = JSON.parse(readFileSync(path.join(home, 'quota', 'claude.json'), 'utf8'));
     assert.deepEqual([q.five_hour.used_percentage, q.seven_day.used_percentage, q.ts], [100, 50, 2]);
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a missing worker binary is found on PATH as a real exe, else the error names the setting', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'agent-os-bin-'));
+  try {
+    if (process.platform !== 'win32') {
+      assert.deepEqual([claudeBin({}, dir), codexBin({})], ['claude', 'codex']);
+      return;
+    }
+    const bin = path.join(dir, 'b in');
+    mkdirSync(bin);
+    writeFileSync(path.join(dir, 'claude.cmd'), '');
+    writeFileSync(path.join(bin, 'codex.exe'), '');
+    const env = { LOCALAPPDATA: dir, Path: `.;${dir};"${bin}"` };
+    assert.equal(codexBin(env), path.join(bin, 'codex.exe'));
+    assert.throws(() => claudeBin(env, dir), /claude\.exe bulunamadi.*AGENT_OS_CLAUDE_BIN/);
+    assert.throws(() => codexBin({ LOCALAPPDATA: dir }), /AGENT_OS_CODEX_BIN/);
+    assert.equal(claudeBin({ AGENT_OS_CLAUDE_BIN: 'C' }, dir), 'C');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('killTree reports success for a killed process and for one that is already gone', async () => {
+  const p = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  const gone = new Promise((resolve) => p.once('exit', resolve));
+  assert.equal(killTree(p.pid), true);
+  await gone;
+  assert.equal(killTree(p.pid), true);
+});
+
+test('stop says so when the process cannot be killed, and works on a later try', async () => {
+  let works = false;
+  const t = await setup({ kill: (pid) => works && killTree(pid) });
+  try {
+    const id = t.w.dispatch(research('SLEEP')).run_id;
+    await t.until(() => t.run(id).status === 'running');
+    const r = t.w.stop(id);
+    assert.equal(r.ok, false);
+    assert.match(r.error, /durdurulamadi/);
+    assert.equal(t.run(id).status, 'running');
+    works = true;
+    assert.equal(t.w.stop(id).status, 'stopping');
+    await t.until(() => t.run(id).status === 'stopped');
+  } finally { works = true; t.done(); }
+});
+
+test('recover reports a leftover worker it could not kill', async () => {
+  const t = await setup({ isWorker: () => true, kill: () => false });
+  try {
+    t.db.prepare("INSERT INTO runs (id, source, status, pid) VALUES ('left', 'hub', 'running', 4242)").run();
+    assert.equal(t.w.recover(), 1);
+    assert.match(t.run('left').summary, /durdurulamadi \(pid 4242\)/);
+  } finally { t.done(); }
+});
+
+test('a folder outside the projects root needs one approval, then it is known', async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'agent-os-root-'));
+  const t = await setup({ root });
+  try {
+    const ask = (extra = {}) => ({ prompt: 'Bir sey arastir', cwd: t.home, task: { kind: 'research' }, ...extra });
+    const first = t.w.dispatch(ask());
+    assert.equal(first.status, 'awaiting_approval');
+    assert.match(t.db.prepare('SELECT risk FROM approvals WHERE run_id = ?').get(first.run_id).risk, /outside_root/);
+    // A pending or rejected request does not make the folder known, and a body cannot pose as a reply.
+    assert.equal(t.w.dispatch(ask({ _parent: t.run(first.run_id) })).status, 'awaiting_approval');
+    t.w.reject(first.run_id);
+    const second = t.w.dispatch(ask());
+    assert.equal(second.status, 'awaiting_approval');
+    t.w.approve(second.run_id);
+    await t.until(() => t.run(second.run_id).status === 'done');
+    const third = t.w.dispatch(ask());
+    assert.notEqual(third.status, 'awaiting_approval');
+    await t.until(() => t.run(third.run_id).status === 'done');
+    // Only that exact folder is known, not the ones below it.
+    const below = path.join(t.home, 'alt');
+    mkdirSync(below);
+    assert.equal(t.w.dispatch(ask({ cwd: below })).status, 'awaiting_approval');
+    const inside = t.w.dispatch(ask({ cwd: root }));
+    assert.notEqual(inside.status, 'awaiting_approval');
+    await t.until(() => t.run(inside.run_id).status === 'done');
+  } finally { t.done(); rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
+});
+
+test('isInside follows links and is not fooled by similar names', () => {
+  const base = mkdtempSync(path.join(os.tmpdir(), 'agent-os-inside-'));
+  try {
+    const root = path.join(base, 'root');
+    const other = path.join(base, 'root-2');
+    for (const d of [path.join(root, '..x'), other]) mkdirSync(d, { recursive: true });
+    symlinkSync(other, path.join(root, 'link'), 'junction');
+    assert.equal(isInside(root, root), true);
+    assert.equal(isInside(path.join(root, '..x'), root), true);
+    assert.equal(isInside(other, root), false);
+    assert.equal(isInside(base, root), false);
+    assert.equal(isInside(path.join(root, 'link'), root), false);
+    if (process.platform === 'win32') assert.equal(isInside(root.toUpperCase(), root), true);
+  } finally { rmSync(base, { recursive: true, force: true }); }
 });

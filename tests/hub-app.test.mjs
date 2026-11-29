@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { findBrowser, appArgs, appUrl, hubPortOf, desiredShortcut } from '../scripts/hub-app.mjs';
+import { findBrowser, appArgs, hubPortOf, desiredShortcut } from '../scripts/hub-app.mjs';
 
 const env = { 'ProgramFiles(x86)': 'C:\PF86', ProgramFiles: 'C:\PF', LOCALAPPDATA: 'C:\LA' };
 
@@ -15,13 +15,12 @@ test('findBrowser prefers Edge, then Chrome, else null', () => {
 });
 
 test('appArgs opens an app window with its own profile', () => {
-  const a = appArgs('http://127.0.0.1:7077/#token=x', 'C:\h\app-profile');
-  assert.equal(a[0], '--app=http://127.0.0.1:7077/#token=x');
+  const a = appArgs('http://127.0.0.1:7077/#code=x', 'C:\h\app-profile');
+  assert.equal(a[0], '--app=http://127.0.0.1:7077/#code=x');
   assert.ok(a.includes('--user-data-dir=C:\h\app-profile'));
 });
 
-test('appUrl and port', () => {
-  assert.equal(appUrl(7077, 'ab'), 'http://127.0.0.1:7077/#token=ab');
+test('hubPortOf reads the port setting', () => {
   assert.equal(hubPortOf({}), 7077);
   assert.equal(hubPortOf({ AGENT_OS_HUB_PORT: '8123' }), 8123);
   assert.equal(hubPortOf({ AGENT_OS_HUB_PORT: 'zz' }), 7077);

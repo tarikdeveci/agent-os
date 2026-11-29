@@ -41,6 +41,28 @@ export function sendJson(res, status, body) {
   res.end(text);
 }
 
+/**
+ * One-time codes that open the panel. The browser gets its URL on the command line, which other
+ * programs can read, so the URL holds a short-lived code and the page trades it for the token.
+ */
+export function createOpenCodes({ ttlMs = 120000, max = 20, now = Date.now } = {}) {
+  const codes = new Map();
+  return {
+    issue() {
+      for (const [c, until] of codes) if (until <= now()) codes.delete(c);
+      if (codes.size >= max) codes.delete(codes.keys().next().value);
+      const code = crypto.randomBytes(32).toString('hex');
+      codes.set(code, now() + ttlMs);
+      return code;
+    },
+    take(code) {
+      const until = codes.get(code);
+      codes.delete(code);
+      return until !== undefined && until > now();
+    },
+  };
+}
+
 /** Reads a JSON request body up to `max` bytes; throws { status } on bad input. */
 export async function readJson(req, max = 64 * 1024) {
   if (!String(req.headers['content-type'] || '').startsWith('application/json')) throw Object.assign(new Error('content-type must be application/json'), { status: 415 });
@@ -67,7 +89,20 @@ function hostAllowed(host, port) {
  * Later tasks add routes (api, panel); the core only does host check, auth and dispatch.
  */
 export function createHub({ home = agentOsHome(), port = hubPort(), routes = [], token = ensureToken(home) } = {}) {
+  const codes = createOpenCodes();
   const table = [
+    { method: 'POST', path: '/open-code', handler: (req, res) => sendJson(res, 200, { code: codes.issue() }) },
+    {
+      // No token yet, but readJson wants a JSON content type, which a page on another origin cannot send.
+      method: 'POST',
+      path: '/open-code/redeem',
+      auth: false,
+      handler: async (req, res) => {
+        const body = await readJson(req, 1024);
+        if (!codes.take(body?.code)) return sendJson(res, 401, { error: 'kod gecersiz ya da suresi dolmus' });
+        sendJson(res, 200, { token });
+      },
+    },
     { method: 'GET', path: '/health', auth: false, handler: (req, res) => sendJson(res, 200, { ok: true, pid: process.pid }) },
     ...routes,
   ];

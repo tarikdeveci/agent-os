@@ -196,7 +196,42 @@ test('stream: a client that stops reading is dropped once its buffer passes 1 MB
   } finally { stream.close(); db.close(); }
 });
 
-test('panelUrl keeps the token in the fragment', () => {
+test('stream: a finished run that starts again is sent once', async () => {
+  const db = await openDb(':memory:');
+  const stream = createStream(db, { intervalMs: 60000 });
+  const runs = [];
+  const res = { writableLength: 0, writeHead() {}, end() {}, destroy() {}, write(c) { if (c.startsWith('event: run')) runs.push(JSON.parse(/^data: (.+)$/m.exec(c)[1])); } };
+  try {
+    insertRun(db, { id: 'c1', source: 'collector', status: 'done', started_at: 't' });
+    stream.attach(new EventEmitter(), res);
+    db.prepare("UPDATE runs SET status = 'running' WHERE id = 'c1'").run();
+    insertRun(db, { id: 'h2', status: 'queued', started_at: 't' });
+    stream.poll();
+    stream.poll();
+    assert.deepEqual(runs.map((r) => [r.id, r.status, r.new ?? false]), [['h2', 'queued', true], ['c1', 'running', false]]);
+    db.prepare("UPDATE runs SET status = 'done' WHERE id = 'c1'").run();
+    stream.poll();
+    assert.deepEqual(runs.at(-1), { id: 'c1', status: 'done' });
+  } finally { stream.close(); db.close(); }
+});
+
+test('stream: clients over the limit get 503, a closed one frees its place', async () => {
+  const db = await openDb(':memory:');
+  const stream = createStream(db, { intervalMs: 60000, maxClients: 1 });
+  const fake = () => ({ code: null, writableLength: 0, writeHead(c) { this.code = c; return this; }, write() { return true; }, end() {}, destroy() {} });
+  try {
+    const first = new EventEmitter();
+    const [a, b, c] = [fake(), fake(), fake()];
+    stream.attach(first, a);
+    stream.attach(new EventEmitter(), b);
+    assert.deepEqual([a.code, b.code, stream.clients()], [200, 503, 1]);
+    first.emit('close');
+    stream.attach(new EventEmitter(), c);
+    assert.deepEqual([c.code, stream.clients()], [200, 1]);
+  } finally { stream.close(); db.close(); }
+});
+
+test('panelUrl keeps the code in the fragment', () => {
   const u = new URL(panelUrl(7077, 'ab'.repeat(32)));
-  assert.deepEqual([u.host, u.pathname, u.search, u.hash], ['127.0.0.1:7077', '/', '', `#token=${'ab'.repeat(32)}`]);
+  assert.deepEqual([u.host, u.pathname, u.search, u.hash], ['127.0.0.1:7077', '/', '', `#code=${'ab'.repeat(32)}`]);
 });

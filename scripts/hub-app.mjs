@@ -2,7 +2,7 @@
 //   node scripts/hub-app.mjs                   start the hub if needed, open the window
 //   node scripts/hub-app.mjs --shortcut        show the Desktop shortcut that would be created
 //   node scripts/hub-app.mjs --shortcut --yes  create it
-// The token is read from the hub home and goes only into the window URL fragment; it is never printed.
+// The window URL holds a one-time code from the hub, never the token itself.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,7 +10,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ROOT } from './lib.mjs';
 import { agentOsHome } from './hooks/state.mjs';
-import { runningHub } from '../hub/cli.mjs';
+import { openUrl, runningHub } from '../hub/cli.mjs';
 
 export const LNK = 'agent-os.lnk';
 const REL = { edge: ['Microsoft', 'Edge', 'Application', 'msedge.exe'], chrome: ['Google', 'Chrome', 'Application', 'chrome.exe'] };
@@ -30,10 +30,6 @@ export function findBrowser(env = process.env, exists = fs.existsSync) {
 /** Pure. `--app` gives a chromeless window; the own profile keeps it separate from the daily browser. */
 export function appArgs(url, profile) {
   return [`--app=${url}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check'];
-}
-
-export function appUrl(port, token) {
-  return `http://127.0.0.1:${port}/#token=${token}`;
 }
 
 export function hubPortOf(env = process.env) {
@@ -106,9 +102,7 @@ async function main() {
     await ensureHub(hubPortOf());
     port = (await runningHub(home))?.port ?? hubPortOf();
   }
-  let token;
-  try { token = fs.readFileSync(path.join(home, 'hub.token'), 'utf8').trim(); } catch { throw new Error(`token okunamadı (${path.join(home, 'hub.token')})`); }
-  const child = spawn(browser, appArgs(appUrl(port, token), path.join(home, 'app-profile')), { detached: true, stdio: 'ignore' });
+  const child = spawn(browser, appArgs(await openUrl(home, port), path.join(home, 'app-profile')), { detached: true, stdio: 'ignore' });
   child.unref();
   console.log(`Panel penceresi açıldı (${path.basename(browser)}, port ${port}).`);
 }

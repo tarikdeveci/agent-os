@@ -1,5 +1,5 @@
-// agent-os panel. The token arrives in the URL fragment from `npm run hub:open`, moves to
-// sessionStorage and leaves the address bar at once. Every API call sends it as a header.
+// agent-os panel. `npm run hub:open` puts a one-time code in the URL fragment. It leaves the address
+// bar at once and is traded for the token, which stays in sessionStorage and goes out as a header.
 'use strict';
 
 const ACTIVE = ['queued', 'awaiting_approval', 'running'];
@@ -9,15 +9,18 @@ const STALE_MIN = 30;
 const state = { runs: [], quota: [], approvals: [], selected: null, detail: null, replyTo: null, project: '', lastStep: new Map() };
 const $ = (id) => document.getElementById(id);
 
-function takeToken() {
-  const m = /^#token=([0-9a-f]{64})$/.exec(location.hash);
+let token = null;
+async function takeToken() {
+  const m = /^#code=([0-9a-f]{64})$/.exec(location.hash);
   if (m) {
-    sessionStorage.setItem('aosToken', m[1]);
     history.replaceState(null, '', location.pathname);
+    try {
+      const r = await fetch('/open-code/redeem', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: m[1] }) });
+      if (r.ok) sessionStorage.setItem('aosToken', (await r.json()).token);
+    } catch { /* hub is down: the notice below says how to open the panel */ }
   }
   return sessionStorage.getItem('aosToken');
 }
-const token = takeToken();
 
 function el(tag, attrs = {}, ...kids) {
   const n = document.createElement(tag);
@@ -211,6 +214,7 @@ function renderApproval(last) {
   box.replaceChildren(
     el('h2', {}, `Onay gerekiyor: ${a.risk}`),
     a.reason ? el('div', { class: 'muted small' }, a.reason) : null,
+    a.cwd ? el('div', { class: 'muted small' }, `Klasör: ${a.cwd}`) : null,
     el('pre', {}, a.prompt || ''),
     note,
     el('div', { class: 'actions' },
@@ -402,14 +406,15 @@ function initTheme() {
   });
 }
 
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
   initTheme();
+  token = await takeToken();
   initComposer();
   newRequest();
   $('project').addEventListener('change', (e) => { state.project = e.target.value; renderApprovals(); renderRuns(); });
   if (!token) {
     setConn('token yok', 'down');
-    notice('Token yok. Paneli `npm run hub:open` ile aç.');
+    notice('Giriş yok ya da açılış kodunun süresi doldu. Paneli `npm run hub:open` ile yeniden aç.');
     return;
   }
   refresh();

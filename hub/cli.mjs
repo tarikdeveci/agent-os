@@ -13,7 +13,7 @@ import { apiRoutes, createStream } from './api.mjs';
 import { openDb, getMeta, setMeta } from './db.mjs';
 import { ingestSpool } from './ingest.mjs';
 import { collectTranscripts } from './collector.mjs';
-import { pollQuota, pruneEvents } from './quota-poll.mjs';
+import { pollQuota, pruneEvents, pruneRuns } from './quota-poll.mjs';
 import { createQuotaProbe } from './quota-probe.mjs';
 import { similarRunsAsync } from './retrieval.mjs';
 import { embedPending } from './embed.mjs';
@@ -173,6 +173,7 @@ export async function runForeground({ home = agentOsHome(), port = hubPort() } =
       await embedPending(db); // 0 and no error while Ollama is off
       if (Date.now() - Number(getMeta(db, 'prune:last') || 0) > PRUNE_MS) {
         pruneEvents(db);
+        pruneRuns(db, { home });
         setMeta(db, 'prune:last', Date.now());
       }
     } catch (err) {
@@ -290,20 +291,30 @@ async function stop(home) {
   return 0;
 }
 
-// The token rides in the fragment: the browser never sends it to the server and it is not in any query string.
-export function panelUrl(port, token) {
-  return `http://${HOST}:${port}/#token=${token}`;
+// The code rides in the fragment: the browser never sends it to the server and it is not in any query string.
+export function panelUrl(port, code) {
+  return `http://${HOST}:${port}/#code=${code}`;
+}
+
+/** Asks the running hub for a one-time code. The token itself never goes on a command line. */
+export async function openUrl(home, port) {
+  const r = await fetch(`http://${HOST}:${port}/open-code`, {
+    method: 'POST', headers: { authorization: `Bearer ${ensureToken(home)}` }, signal: AbortSignal.timeout(5000),
+  });
+  if (r.status === 404) throw new Error('hub eski surumde calisiyor; npm run hub:stop, sonra npm run hub');
+  if (!r.ok) throw new Error(`hub acilis kodu vermedi (HTTP ${r.status})`);
+  return panelUrl(port, (await r.json()).code);
 }
 
 async function open(home) {
   if (!(await runningHub(home)) && (await start(home)) !== 0) return 1;
   const info = await runningHub(home);
-  const url = panelUrl(info.port, ensureToken(home));
+  const url = await openUrl(home, info.port);
   const [cmd, args] = process.platform === 'win32' ? ['cmd.exe', ['/d', '/c', 'start', '""', `"${url}"`]]
     : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
   spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true }).unref();
-  // Only the address is printed; the token stays out of terminal logs.
-  console.log(`panel acildi: http://${HOST}:${info.port}/ (token adresin # kisminda)`);
+  // Only the address is printed; the code stays out of terminal logs.
+  console.log(`panel acildi: http://${HOST}:${info.port}/`);
   return 0;
 }
 

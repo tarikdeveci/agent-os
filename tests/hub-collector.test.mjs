@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { openDb } from '../hub/db.mjs';
 import { collectTranscripts, defaultSources, parseClaude, parseCodex } from '../hub/collector.mjs';
-import { recordQuota, latestQuota, pruneEvents } from '../hub/quota-poll.mjs';
+import { recordQuota, latestQuota, pruneEvents, pruneRuns } from '../hub/quota-poll.mjs';
 
 const j = (...objs) => objs.map((o) => JSON.stringify(o)).join('\n') + '\n';
 
@@ -146,5 +146,41 @@ test('hub worker sessions are not mirrored; a turn end closes a session; a lost 
     await collectTranscripts(db, sources);
     assert.equal(db.prepare("SELECT status FROM runs WHERE id = 'sa:x:1'").get().status, 'stopped');
     assert.equal(db.prepare("SELECT status FROM runs WHERE id = 'sa:sess-a:2'").get().status, 'running', 'parent still running');
+  } finally { db.close(); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('pruneRuns drops old finished conversations whole and keeps everything else', async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'agent-os-prune-'));
+  const db = await openDb(':memory:');
+  try {
+    const ago = (d) => new Date(Date.now() - d * 86400000).toISOString();
+    const add = db.prepare("INSERT INTO runs (id, source, status, parent_id, branch, created_at, ended_at) VALUES (?, 'hub', ?, ?, ?, ?, ?)");
+    add.run('old', 'done', null, null, ago(200), ago(200));
+    add.run('old-reply', 'failed', 'old', null, ago(190), ago(190));
+    add.run('thread', 'done', null, null, ago(200), ago(200));
+    add.run('thread-reply', 'done', 'thread', null, ago(5), ago(5));
+    add.run('waiting', 'awaiting_approval', null, null, ago(200), null);
+    add.run('undated', 'done', null, null, null, null);
+    add.run('with-tree', 'done', null, 'agent-os/run-with-tree', ago(200), ago(200));
+    add.run('tree-gone', 'done', null, 'agent-os/run-tree-gone', ago(200), ago(200));
+    add.run('loop-a', 'done', 'loop-b', null, ago(200), ago(200));
+    add.run('loop-b', 'done', 'loop-a', null, ago(200), ago(200));
+    mkdirSync(path.join(home, 'worktrees', 'with-tree'), { recursive: true });
+    for (const id of ['old', 'thread']) {
+      db.prepare("INSERT INTO approvals (run_id, risk, status, created_at) VALUES (?, 'x', 'approved', 't')").run(id);
+      db.prepare("INSERT INTO run_embeddings (run_id, model, dim, vec, ts) VALUES (?, 'm', 1, x'00', 't')").run(id);
+    }
+    const dec = db.prepare("INSERT INTO route_decisions (ts, run_id, input, target) VALUES (?, ?, '{}', 'claude')");
+    dec.run(ago(200), 'old');
+    dec.run(ago(200), 'thread');
+    dec.run(ago(200), null);
+    dec.run(ago(1), null);
+    assert.equal(pruneRuns(db, { home }), 5);
+    const ids = db.prepare('SELECT id FROM runs ORDER BY id').all().map((r) => r.id);
+    assert.deepEqual(ids, ['thread', 'thread-reply', 'undated', 'waiting', 'with-tree']);
+    assert.deepEqual(db.prepare('SELECT run_id FROM approvals').all().map((r) => r.run_id), ['thread']);
+    assert.deepEqual(db.prepare('SELECT run_id FROM run_embeddings').all().map((r) => r.run_id), ['thread']);
+    assert.deepEqual(db.prepare('SELECT run_id FROM route_decisions ORDER BY id').all().map((r) => r.run_id), ['thread', null]);
+    assert.equal(pruneRuns(db, { home }), 0);
   } finally { db.close(); rmSync(home, { recursive: true, force: true }); }
 });

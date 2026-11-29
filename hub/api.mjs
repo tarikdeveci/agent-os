@@ -8,14 +8,13 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { sendJson, readJson } from './server.mjs';
 import { readAllQuota } from '../scripts/quota.mjs';
-import os from 'node:os';
-import { worktreeDir } from './worktree.mjs';
+import { worktreeDir, projectsRoot } from './worktree.mjs';
 import { threadOf } from './thread.mjs';
 import { pollQuota } from './quota-poll.mjs';
 
 const execFileP = promisify(execFile);
 const MAX_BUFFERED = 1024 * 1024; // a stalled SSE client is dropped past this
-const PANEL_DIR =fileURLToPath(new URL('./panel/', import.meta.url));
+const PANEL_DIR = fileURLToPath(new URL('./panel/', import.meta.url));
 
 export const STATUSES = ['queued', 'awaiting_approval', 'running', 'done', 'failed', 'stopped'];
 const ACTIVE = ['queued', 'awaiting_approval', 'running'];
@@ -96,7 +95,7 @@ export async function runDetail(db, id, home = null) {
  * Folders the panel offers for a new request: recent working folders first, then git repos one or
  * two levels under the projects root (AGENT_OS_PROJECTS_ROOT, default ~/Desktop/uygulamalar).
  */
-export function knownFolders(db, root = process.env.AGENT_OS_PROJECTS_ROOT || path.join(os.homedir(), 'Desktop', 'uygulamalar')) {
+export function knownFolders(db, root = projectsRoot()) {
   // One entry per folder: runs may store C:\x and C:/x, or differ only in case on Windows.
   const out = new Map();
   const add = (p) => {
@@ -133,7 +132,7 @@ const actionStatus = (out) => (out.ok ? 200 : out.error === 'run not found' ? 40
  * Live changes since the first client connected: new events, run status changes, quota snapshots.
  * One shared DB poll serves every client and stops when the last one leaves.
  */
-export function createStream(db, { intervalMs = 1000, pingMs = 15000 } = {}) {
+export function createStream(db, { intervalMs = 1000, pingMs = 15000, maxClients = 20 } = {}) {
   const clients = new Set();
   const active = new Map();
   let timers = [];
@@ -144,6 +143,7 @@ export function createStream(db, { intervalMs = 1000, pingMs = 15000 } = {}) {
     events: db.prepare('SELECT id, ts, account, event, session_id, agent_id, run_id, data FROM events WHERE id > ? ORDER BY id LIMIT 200'),
     newRuns: db.prepare('SELECT rowid AS rid, id, status, account, target, project, parent_id FROM runs WHERE rowid > ? ORDER BY rowid LIMIT 200'),
     status: db.prepare('SELECT status FROM runs WHERE id = ?'),
+    active: db.prepare(`SELECT id, status FROM runs WHERE rowid <= ? AND status IN (${ACTIVE.map(() => '?').join(', ')})`),
     quota: db.prepare('SELECT id, ts, account, window, used_pct, resets_at FROM quota_snapshots WHERE id > ? ORDER BY id LIMIT 200'),
   };
 
@@ -166,9 +166,7 @@ export function createStream(db, { intervalMs = 1000, pingMs = 15000 } = {}) {
     lastRow = max('SELECT COALESCE(MAX(rowid), 0) AS n FROM runs');
     lastQuota = max('SELECT COALESCE(MAX(id), 0) AS n FROM quota_snapshots');
     active.clear();
-    for (const r of db.prepare(`SELECT id, status FROM runs WHERE status IN (${ACTIVE.map(() => '?').join(', ')})`).all(...ACTIVE)) {
-      active.set(r.id, r.status);
-    }
+    for (const r of q.active.all(lastRow, ...ACTIVE)) active.set(r.id, r.status);
   }
 
   function poll() {
@@ -189,6 +187,12 @@ export function createStream(db, { intervalMs = 1000, pingMs = 15000 } = {}) {
         else active.delete(id);
         send('run', { id, status: now });
       }
+      // A finished session that gets a new message goes back to running.
+      for (const r of q.active.all(lastRow, ...ACTIVE)) {
+        if (active.has(r.id)) continue;
+        active.set(r.id, r.status);
+        send('run', r);
+      }
       const rows = q.quota.all(lastQuota);
       if (rows.length) {
         lastQuota = rows.at(-1).id;
@@ -205,6 +209,7 @@ export function createStream(db, { intervalMs = 1000, pingMs = 15000 } = {}) {
     clients: () => clients.size,
     poll,
     attach(req, res) {
+      if (clients.size >= maxClients) return sendJson(res, 503, { error: 'cok fazla canli baglanti acik' });
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', connection: 'keep-alive' });
       if (!clients.size) {
         reset();

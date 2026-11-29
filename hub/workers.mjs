@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { route, normalizeTask, recordDecision } from './router.mjs';
 import { similarRuns } from './retrieval.mjs';
-import { addWorktree } from './worktree.mjs';
+import { addWorktree, folderKey, isInside, projectsRoot } from './worktree.mjs';
 import { readAllQuota } from '../scripts/quota.mjs';
 
 const MAX_PROMPT = 20000;
@@ -81,10 +81,23 @@ export function workerEnv(base, target, runId, home = os.homedir()) {
   return env;
 }
 
+// On Windows a bare name can hit an npm .cmd shim, which spawn cannot start without a shell, or an
+// exe in the working folder. Only a real .exe from an absolute PATH entry is used.
+function exeOnPath(name, env) {
+  if (process.platform !== 'win32') return name;
+  const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH');
+  for (const raw of ((key && env[key]) || '').split(';')) {
+    const dir = raw.trim().replace(/^"(.*)"$/, '$1');
+    const file = path.join(dir, `${name}.exe`);
+    if (path.isAbsolute(dir) && fs.existsSync(file)) return file;
+  }
+  throw new Error(`${name}.exe bulunamadi; tam yolunu AGENT_OS_${name.toUpperCase()}_BIN ile ver`);
+}
+
 export function claudeBin(env = process.env, home = os.homedir()) {
   if (env.AGENT_OS_CLAUDE_BIN) return env.AGENT_OS_CLAUDE_BIN;
   const p = path.join(home, '.local', 'bin', process.platform === 'win32' ? 'claude.exe' : 'claude');
-  return fs.existsSync(p) ? p : 'claude';
+  return fs.existsSync(p) ? p : exeOnPath('claude', env);
 }
 
 // The Store build of the Codex app keeps codex.exe in a hashed folder that changes on update.
@@ -96,7 +109,7 @@ export function codexBin(env = process.env) {
       .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
     if (found[0]) return found[0];
   } catch { /* no app install */ }
-  return 'codex';
+  return exeOnPath('codex', env);
 }
 
 export function workerCommand(run, { env = process.env, home = os.homedir() } = {}) {
@@ -117,10 +130,15 @@ export function workerCommand(run, { env = process.env, home = os.homedir() } = 
   return { cmd: claudeBin(env, home), args };
 }
 
-function killTree(pid) {
-  if (!pid) return;
-  if (process.platform === 'win32') spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)], { windowsHide: true, stdio: 'ignore' });
-  else { try { process.kill(pid, 'SIGTERM'); } catch { /* gone */ } }
+/** Kills a process tree. False only when the process is still there and could not be killed. */
+export function killTree(pid) {
+  if (!pid) return true;
+  if (process.platform === 'win32') {
+    const r = spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)], { windowsHide: true, stdio: 'ignore' });
+    if (r.status === 0) return true;
+    try { process.kill(pid, 0); return false; } catch (err) { return err.code === 'ESRCH'; }
+  }
+  try { process.kill(pid, 'SIGTERM'); return true; } catch (err) { return err.code === 'ESRCH'; }
 }
 
 /** True when pid is alive and is a claude or codex executable. */
@@ -143,7 +161,8 @@ function summaryOf(o) {
   return null;
 }
 
-export function createWorkers({ db, home, readQuota = readAllQuota, commandFor = workerCommand, limits = LIMITS, env = process.env, userHome = os.homedir(), isWorker = isWorkerPid, timeoutMs = WORKER_TIMEOUT_MS }) {
+export function createWorkers({ db, home, readQuota = readAllQuota, commandFor = workerCommand, limits = LIMITS, env = process.env, userHome = os.homedir(), isWorker = isWorkerPid, timeoutMs = WORKER_TIMEOUT_MS,
+  kill = killTree, root = projectsRoot(env, userHome) }) {
   const procs = new Map();
   const st = {
     insertRun: db.prepare(`INSERT INTO runs (id, source, account, target, model, method, status, reason, project, task, cwd, prompt, sandbox, created_at)
@@ -151,6 +170,7 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
     insertApproval: db.prepare("INSERT INTO approvals (run_id, risk, status, created_at) VALUES (?, ?, 'pending', ?)"),
     decide: db.prepare("UPDATE approvals SET status = ?, note = ?, decided_at = ? WHERE run_id = ? AND status = 'pending'"),
     get: db.prepare('SELECT * FROM runs WHERE id = ?'),
+    approvedDirs: db.prepare("SELECT DISTINCT r.cwd FROM approvals a JOIN runs r ON r.id = a.run_id WHERE a.status = 'approved' AND a.risk LIKE '%outside_root%' AND r.cwd IS NOT NULL"),
     queued: db.prepare("SELECT * FROM runs WHERE source = 'hub' AND status = 'queued' ORDER BY created_at, id"),
     setStatus: db.prepare('UPDATE runs SET status = ? WHERE id = ?'),
     running: db.prepare("UPDATE runs SET status = 'running', pid = ?, branch = ?, started_at = ? WHERE id = ?"),
@@ -170,11 +190,14 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
     if (!parent || parent.source !== 'hub') bad('run not found');
     if (!FINAL.includes(parent.status)) bad(`run is ${parent.status}; wait until it ends`);
     if (!parent.session_id) bad('run has no agent session to continue');
-    return dispatch({ prompt, cwd: parent.cwd, target: parent.target, task: { kind: 'other', writes: parent.sandbox === 'workspace-write' ? 'cwd' : 'none' },
-      _parent: parent });
+    return dispatch({ prompt, cwd: parent.cwd, target: parent.target, task: { kind: 'other', writes: parent.sandbox === 'workspace-write' ? 'cwd' : 'none' } }, parent);
   }
 
-  function dispatch(input = {}) {
+  // A folder outside the projects root (home, .ssh, another disk) needs one approval, then it is known.
+  const unknownFolder = (cwd) => !isInside(cwd, root) && !st.approvedDirs.all().some((r) => folderKey(r.cwd) === folderKey(cwd));
+
+  // `parent` comes only from reply(): a request body must not be able to set it.
+  function dispatch(input = {}, parent = null) {
     if (!input || typeof input !== 'object') bad('body must be an object');
     const { prompt, cwd } = input;
     if (input.target !== undefined && input.target !== 'auto' && !PICKABLE.includes(input.target)) bad(`target must be auto or one of ${PICKABLE.join(', ')}`);
@@ -188,7 +211,6 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
     let near = null;
     try { near = similarRuns(db, task); } catch { /* retrieval is a hint, never a failure */ }
     const decision = route(task, { quota, similarRuns: near });
-    const parent = input._parent || null;
     if (PICKABLE.includes(input.target) && (parent || input.target !== decision.target)) {
       // The user picked who does it; risk and approval still come from the router.
       const wasClaude = decision.target === 'claude' || decision.target === 'claude2' || decision.target === 'interactive';
@@ -207,6 +229,10 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
     }
     if (decision.target === 'interactive') {
       return { run_id: null, status: 'interactive', decision, decision_id: recordDecision(db, task, decision) };
+    }
+    if (!parent && unknownFolder(cwd)) {
+      decision.risk = [...decision.risk, 'outside_root'];
+      decision.approval = true;
     }
     const runId = newRunId();
     const status = decision.approval ? 'awaiting_approval' : 'queued';
@@ -245,7 +271,7 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
       const { cmd, args } = commandFor({ ...run, workdir }, { env, home: userHome });
       const child = spawn(cmd, args, { cwd: workdir, env: workerEnv(env, run.target, run.id, userHome), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
       entry.child = child;
-      entry.timer = setTimeout(() => { entry.timedOut = true; killTree(child.pid); }, timeoutMs);
+      entry.timer = setTimeout(() => { entry.timedOut = true; kill(child.pid); }, timeoutMs);
       entry.timer.unref?.();
       st.running.run(child.pid ?? null, branch, iso(), run.id);
       child.on('error', (err) => { entry.error = err.message; finish(run, entry, null); });
@@ -310,8 +336,9 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
     if (FINAL.includes(run.status)) return { ok: false, error: `run is ${run.status}` };
     const entry = procs.get(runId);
     if (entry && entry.child) {
+      // The exit event cannot arrive before `stopped` is set: all of this is synchronous.
+      if (!kill(entry.child.pid)) return { ok: false, error: `surec durdurulamadi (pid ${entry.child.pid}), hala calisiyor` };
       entry.stopped = true;
-      killTree(entry.child.pid);
       return { ok: true, status: 'stopping' };
     }
     tx(() => {
@@ -328,8 +355,9 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
     const rows = db.prepare("SELECT id, pid FROM runs WHERE source = 'hub' AND status = 'running'").all();
     const fail = db.prepare("UPDATE runs SET status = 'failed', ended_at = ?, summary = ? WHERE id = ?");
     for (const r of rows) {
-      const killed = r.pid && isWorker(r.pid) ? (killTree(r.pid), true) : false;
-      fail.run(iso(), killed ? 'hub yeniden basladi, kalan surec durduruldu' : 'hub yeniden basladi, surec takip edilemedi', r.id);
+      const left = r.pid && isWorker(r.pid);
+      const note = !left ? 'surec takip edilemedi' : kill(r.pid) ? 'kalan surec durduruldu' : `kalan surec durdurulamadi (pid ${r.pid})`;
+      fail.run(iso(), `hub yeniden basladi, ${note}`, r.id);
     }
     pump();
     return rows.length;
@@ -338,11 +366,11 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
   function shutdown() {
     for (const [id, entry] of procs) {
       entry.done = true;
-      if (entry.child) killTree(entry.child.pid);
+      if (entry.child) kill(entry.child.pid);
       st.end.run('stopped', null, 'hub durdu', iso(), id);
     }
     procs.clear();
   }
 
-  return { dispatch, reply, approve: (id, note) => decide(id, true, note), reject: (id, note) => decide(id, false, note), stop, pump, recover, shutdown, active: () => procs.size };
+  return { dispatch: (input) => dispatch(input), reply, approve: (id, note) => decide(id, true, note), reject: (id, note) => decide(id, false, note), stop, pump, recover, shutdown, active: () => procs.size };
 }

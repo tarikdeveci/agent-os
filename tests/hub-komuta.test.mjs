@@ -37,7 +37,7 @@ async function setup() {
   writeFileSync(fake, FAKE);
   const db = await openDb(':memory:');
   const seen = [];
-  const w = createWorkers({ db, home, readQuota: quota, env: { ...process.env }, userHome: home,
+  const w = createWorkers({ db, home, readQuota: quota, env: { ...process.env }, userHome: home, root: os.tmpdir(),
     commandFor: (run) => { seen.push(run); return { cmd: process.execPath, args: [fake, ...(run.resume_session ? ['--resume', run.resume_session] : [])] }; } });
   const run = (id) => db.prepare('SELECT * FROM runs WHERE id = ?').get(id);
   const until = async (fn, ms = 10000) => {

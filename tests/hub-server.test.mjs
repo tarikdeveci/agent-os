@@ -6,9 +6,9 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHub, ensureToken, tokenPath, hubPort, DEFAULT_PORT } from '../hub/server.mjs';
+import { createHub, createOpenCodes, ensureToken, tokenPath, hubPort, DEFAULT_PORT } from '../hub/server.mjs';
 import { openDb } from '../hub/db.mjs';
-import { baseRoutes } from '../hub/cli.mjs';
+import { baseRoutes, openUrl } from '../hub/cli.mjs';
 
 const CLI = fileURLToPath(new URL('../hub/cli.mjs', import.meta.url));
 
@@ -173,4 +173,42 @@ test('cli start, status and stop manage a detached hub', () => {
     run('stop');
     rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
+});
+
+test('open codes work once, expire, and the oldest goes when there are too many', () => {
+  let t = 0;
+  const codes = createOpenCodes({ ttlMs: 100, max: 2, now: () => t });
+  const a = codes.issue();
+  assert.match(a, /^[0-9a-f]{64}$/);
+  assert.equal(codes.take(a), true);
+  assert.equal(codes.take(a), false);
+  for (const bad of [undefined, null, {}, 'x']) assert.equal(codes.take(bad), false);
+  const late = codes.issue();
+  t = 100;
+  assert.equal(codes.take(late), false);
+  const [x, y, z] = [codes.issue(), codes.issue(), codes.issue()];
+  assert.deepEqual([x, y, z].map((c) => codes.take(c)), [false, true, true]);
+});
+
+test('the panel URL holds a one-time code, never the token; only the token can ask for one', async () => {
+  await withHub(async ({ home, port, token }) => {
+    assert.equal((await post(port, '/open-code', {})).status, 401);
+    const url = await openUrl(home, port);
+    assert.ok(!url.includes(token));
+    const code = new URL(url).hash.replace('#code=', '');
+    assert.equal((await post(port, '/open-code/redeem', { code }, { type: 'text/plain' })).status, 415);
+    assert.equal((await post(port, '/open-code/redeem', { code: 'ab'.repeat(32) })).status, 401);
+    assert.equal((await post(port, '/open-code/redeem', null)).status, 401);
+    assert.deepEqual(await post(port, '/open-code/redeem', { code }), { status: 200, body: { token } });
+    assert.equal((await post(port, '/open-code/redeem', { code })).status, 401);
+  });
+});
+
+test('openUrl tells the user to restart a hub that has no open codes yet', async () => {
+  const home = tmp();
+  const old = http.createServer((req, res) => { res.writeHead(404); res.end(); });
+  await new Promise((resolve) => old.listen(0, '127.0.0.1', resolve));
+  try {
+    await assert.rejects(openUrl(home, old.address().port), /hub:stop/);
+  } finally { old.closeAllConnections(); old.close(); rmSync(home, { recursive: true, force: true }); }
 });
