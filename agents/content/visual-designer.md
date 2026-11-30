@@ -2,6 +2,7 @@
 name: visual-designer
 description: Visual and image design specialist. Use to create or edit images and graphics — brand assets, hero/social images, product mockups, illustrations, posters, thumbnails, OG images — and to optimize them. Answers "make the visual for this."
 codex_reasoning: medium
+model: sonnet
 ---
 
 # Visual Designer — make the image

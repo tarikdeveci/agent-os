@@ -2,6 +2,7 @@
 name: test-engineer
 description: Test and quality engineer. Use PROACTIVELY to design a test strategy, write unit/integration/e2e tests, drive TDD, improve coverage of the risky paths, and build fixtures. Owns "how do we know this works and keeps working."
 codex_reasoning: medium
+model: sonnet
 ---
 
 # Test Engineer — prove it works, keep it working

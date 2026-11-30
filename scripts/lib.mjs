@@ -6,18 +6,35 @@
 //     name            required  kebab-case identity (Claude agent name)
 //     description     required  routing hint ("Use PROACTIVELY when ...")
 //     tools           optional  comma list of Claude tool names (omit = inherit all)
-//     model           optional  claude model hint: opus | sonnet | haiku
+//     model           required  opus | sonnet | haiku | inherit (see ALLOWED_MODELS)
+//     codex_model     optional  Codex model name -> model = "..." (omit = Codex default)
 //     codex_reasoning optional  low | medium | high  -> Codex model_reasoning_effort
 //     codex_sandbox   optional  read-only | workspace-write | danger-full-access
 //   Body: everything after the second '---' becomes the system prompt.
 
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(__dirname, '..');
 export const AGENTS_DIR = path.join(ROOT, 'agents');
+// Ownership marker written into every file agent-os manages.
+export const CONTEXT_MARKER = 'agent-os: managed file';
+
+// Write to a temp file next to the target, then rename over it, so a crash never leaves a half-written live file.
+export async function writeFileAtomic(file, text) {
+  const tmp = `${file}.agent-os-${process.pid}.tmp`;
+  try {
+    await writeFile(tmp, text, 'utf8');
+    await rename(tmp, file);
+  } catch (e) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw e;
+  }
+}
+
+export const ALLOWED_MODELS = ['opus', 'sonnet', 'haiku', 'inherit'];
 
 const CLAUDE_KEYS = ['name', 'description', 'tools', 'model'];
 
@@ -56,6 +73,7 @@ export function parseAgent(raw, file) {
   const body = lines.slice(i).join('\n').trim() + '\n';
   if (!fm.name) throw new Error(`Missing 'name' in ${file}`);
   if (!fm.description) throw new Error(`Missing 'description' in ${file}`);
+  if (!ALLOWED_MODELS.includes(fm.model)) throw new Error(`Missing or invalid 'model' in ${file}`);
   const domain = path.basename(path.dirname(file));
   return { fm, body, domain, file };
 }
@@ -92,6 +110,7 @@ export function renderCodex({ fm, body }) {
   const out = [];
   out.push(`name = "${name}"`);
   out.push(`description = "${tomlEscape(fm.description)}"`);
+  if (fm.codex_model) out.push(`model = "${tomlEscape(fm.codex_model)}"`);
   if (fm.model_reasoning || fm.codex_reasoning) {
     out.push(`model_reasoning_effort = "${fm.codex_reasoning || fm.model_reasoning}"`);
   }

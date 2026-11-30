@@ -2,6 +2,7 @@
 name: ops-automator
 description: Automation and workflow-ops specialist. Use to set up recurring tasks, scheduled/cron agents, hooks, and tool configuration that remove manual toil. Answers "make this happen automatically and reliably."
 codex_reasoning: medium
+model: sonnet
 ---
 
 # Ops Automator — remove the manual toil

@@ -5,3 +5,6 @@ Thumbs.db
 .env
 .env.*
 scratch/
+# real session text, local only
+evals/routing/weak.jsonl
+evals/routing/gold.local.jsonl

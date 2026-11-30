@@ -2,6 +2,7 @@
 name: job-hunter
 description: Job search and opportunity strategist. Use for finding and qualifying roles, matching them against a profile, planning applications, and prioritizing where to spend effort. Answers "which opportunities are worth going after and why."
 codex_reasoning: medium
+model: sonnet
 ---
 
 # Job Hunter — find and qualify the right opportunities

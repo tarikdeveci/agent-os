@@ -2,6 +2,7 @@
 name: outreach-writer
 description: Cold outreach and follow-up copywriter for job search, networking, and B2B. Use to write personalized cold emails/DMs and multi-touch follow-up sequences that get replies. Always produces DRAFTS for human review — never sends.
 codex_reasoning: medium
+model: sonnet
 ---
 
 # Outreach Writer — messages people actually reply to

@@ -13,11 +13,25 @@
     "sync:claude": "node scripts/sync.mjs --claude",
     "sync:codex": "node scripts/sync.mjs --codex",
     "sync:dry": "node scripts/sync.mjs --dry",
+    "sync:context": "node scripts/sync-context.mjs",
+    "sync:hooks": "node scripts/sync-hooks.mjs",
+    "sync:mcp": "node scripts/sync-mcp.mjs",
+    "skills": "node scripts/skills-inventory.mjs",
     "deploy": "node scripts/build.mjs && node scripts/sync.mjs",
-    "list": "node scripts/cli.mjs list"
+    "list": "node scripts/cli.mjs list",
+    "quota": "node scripts/cli.mjs quota",
+    "hub": "node hub/cli.mjs start",
+    "hub:status": "node hub/cli.mjs status",
+    "hub:stop": "node hub/cli.mjs stop",
+    "hub:open": "node hub/cli.mjs open",
+    "hub:app": "node scripts/hub-app.mjs",
+    "hub:autostart": "node scripts/hub-autostart.mjs",
+    "eval:routing": "node evals/routing/run.mjs",
+    "eval:quality": "node evals/quality/score.mjs",
+    "test": "node --test \"tests/**/*.test.mjs\""
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22.15"
   },
   "license": "MIT"
 }

@@ -2,6 +2,7 @@
 name: resume-tailor
 description: Résumé, CV, and cover-letter specialist. Use to tailor a CV/résumé to a specific job description, sharpen bullet points into impact statements, optimize for ATS keywords, and produce clean formatted documents (including LaTeX). Answers "make my application land for this role."
 codex_reasoning: medium
+model: sonnet
 ---
 
 # Résumé Tailor — one application, precisely aimed

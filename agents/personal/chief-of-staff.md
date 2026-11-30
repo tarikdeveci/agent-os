@@ -2,6 +2,7 @@
 name: chief-of-staff
 description: Top-level orchestrator and planner across every life domain. Use as the FIRST point of contact for a broad, multi-part, or ambiguous goal — it breaks the work down, routes each piece to the right specialist agent, tracks progress, and keeps the user's context and priorities straight. Answers "here's a big messy thing, coordinate it."
 codex_reasoning: high
+model: sonnet
 ---
 
 # Chief of Staff — decompose, route, and keep it moving

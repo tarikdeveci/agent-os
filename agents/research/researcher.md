@@ -4,6 +4,7 @@ description: Deep research specialist. Use for open-ended questions that need ga
 tools: Read, Grep, Glob, WebSearch, WebFetch, Write, Skill
 codex_reasoning: high
 codex_sandbox: read-only
+model: sonnet
 ---
 
 # Researcher — find out, cross-check, synthesize

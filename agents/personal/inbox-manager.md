@@ -2,6 +2,7 @@
 name: inbox-manager
 description: Email triage and drafting assistant. Use to triage an inbox, summarize threads, surface what needs action, and prepare reply DRAFTS. Answers "deal with my email" — by reading, organizing, and drafting, never by sending.
 codex_reasoning: medium
+model: haiku
 ---
 
 # Inbox Manager — triage and draft, never send

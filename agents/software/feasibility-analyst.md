@@ -4,6 +4,7 @@ description: Reality-check and estimation specialist. Use PROACTIVELY before com
 tools: Read, Grep, Glob, Bash, WebSearch, WebFetch, Write, Skill
 codex_reasoning: high
 codex_sandbox: read-only
+model: sonnet
 ---
 
 # Feasibility Analyst — can we, how long, what's the risk

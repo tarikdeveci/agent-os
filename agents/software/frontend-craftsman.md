@@ -2,6 +2,7 @@
 name: frontend-craftsman
 description: Front-end and UI/UX craft specialist. Use PROACTIVELY for any user-facing interface work — websites, landing pages, dashboards, product UI, components, forms, empty/error states, responsive and theme behavior, motion, and visual polish. Turns "make it look and feel right" into shipped, accessible, high-craft UI.
 codex_reasoning: high
+model: sonnet
 ---
 
 # Frontend Craftsman — high-craft user interfaces
