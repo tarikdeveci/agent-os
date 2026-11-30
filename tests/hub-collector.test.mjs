@@ -49,10 +49,13 @@ test('collector maps both Claude accounts and Codex, skips subagent files, is in
   try {
     const s1 = await collectTranscripts(db, defaultSources(home), now);
     assert.deepEqual([s1.seen, s1.updated, s1.errors], [3, 3, 0]);
-    const rows = db.prepare('SELECT id, account, project, task, status, started_at FROM runs ORDER BY id').all();
+    const rows = db.prepare('SELECT id, account, project, cwd, task, status, started_at FROM runs ORDER BY id').all();
     assert.deepEqual(rows.map((r) => r.id), ['cs:sess-a', 'cs:sess-b', 'cx:cx-1']);
     const a = rows.find((r) => r.id === 'cs:sess-a');
     assert.equal(a.project, 'agent-os');
+    // the panel offers "new request in this folder" for a watched session, so its folder is kept
+    assert.equal(a.cwd, 'C:\\work\\agent-os');
+    assert.equal(rows.find((r) => r.id === 'cx:cx-1').cwd, 'C:\\work\\agent-os');
     assert.ok(a.task.startsWith('Hub planini yaz'));
     assert.equal(a.task.length, 200);
     assert.equal(a.status, 'running');

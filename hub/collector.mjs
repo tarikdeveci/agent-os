@@ -132,11 +132,12 @@ const projectOf = (cwd) => (cwd ? path.basename(String(cwd).replace(/[\\/]+$/, '
 /** One pass over all sources; only files changed since the last pass are read. */
 export async function collectTranscripts(db, sources = defaultSources(), now = Date.now()) {
   const stats = { seen: 0, updated: 0, errors: 0 };
-  const upsert = db.prepare(`INSERT INTO runs (id, source, account, target, method, status, project, session_id, transcript, task, started_at, ended_at)
-    VALUES (?, 'collector', ?, ?, 'session', ?, ?, ?, ?, ?, ?, ?)
+  const upsert = db.prepare(`INSERT INTO runs (id, source, account, target, method, status, project, cwd, session_id, transcript, task, started_at, ended_at)
+    VALUES (?, 'collector', ?, ?, 'session', ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (id) DO UPDATE SET status = excluded.status, ended_at = excluded.ended_at,
       account = excluded.account, target = excluded.target,
-      task = COALESCE(runs.task, excluded.task), project = COALESCE(runs.project, excluded.project)`);
+      task = COALESCE(runs.task, excluded.task), project = COALESCE(runs.project, excluded.project),
+      cwd = COALESCE(runs.cwd, excluded.cwd)`);
   // Hook events know the real account; the dir does not when accounts share one.
   const accountOf = db.prepare(`SELECT account FROM events WHERE session_id = ? AND account IS NOT NULL
     ORDER BY ts DESC LIMIT 1`);
@@ -161,7 +162,7 @@ export async function collectTranscripts(db, sources = defaultSources(), now = D
         if (hubOwned.get(session, session)) { setMeta(db, key, f.mtime); continue; }
         const account = src.kind === 'codex' ? 'codex' : (accountOf.get(session)?.account || src.account);
         const status = now - f.mtime < ACTIVE_MS ? 'running' : 'done';
-        upsert.run(id, account, account, status, projectOf(info.cwd), session, f.p, info.task,
+        upsert.run(id, account, account, status, projectOf(info.cwd), info.cwd, session, f.p, info.task,
           info.started, new Date(f.mtime).toISOString());
         setMeta(db, key, f.mtime);
         stats.updated++;

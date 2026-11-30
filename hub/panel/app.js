@@ -242,17 +242,36 @@ function setHeader(last) {
   $('stop').onclick = () => stopRun(last.id);
   $('more-toggle').hidden = false;
 }
+// The hub can only continue runs it started; a terminal or desktop session it merely watches gets
+// a "new request in this folder" button instead of a reply box the server would refuse.
 function setComposer(last) {
   const reply = Boolean(last);
-  const ok = !reply || FINAL.includes(last.status);
+  const foreign = reply && last.source !== 'hub';
+  const ok = !reply || (!foreign && FINAL.includes(last.status));
   $('c-new').hidden = reply;
   $('c-ctx').hidden = !reply;
-  $('c-ctx').textContent = reply ? `${last.target || runAccount(last) || 'ajan'} ile devam` : '';
+  $('c-ctx').textContent = !reply ? ''
+    : foreign ? 'Bu oturum terminalde ya da masaüstünde açık; hub buradan devam ettiremez.'
+    : `${last.target || runAccount(last) || 'ajan'} ile devam`;
+  $('c-here').hidden = !foreign;
+  $('c-send').hidden = foreign;
   $('c-prompt').disabled = !ok;
   $('c-send').disabled = !ok;
-  $('c-prompt').placeholder = !reply ? 'Ne yapılsın?' : ok ? 'Cevap yaz' : 'İş sürerken cevap yazılamaz';
+  $('c-prompt').placeholder = !reply ? 'Ne yapılsın?'
+    : foreign ? 'Cevabı oturumun kendi penceresine yaz'
+    : ok ? 'Cevap yaz' : 'İş sürerken cevap yazılamaz';
   $('c-send').textContent = reply ? 'Cevapla' : 'Gönder';
   state.replyTo = reply && ok ? last.id : null;
+}
+function newRequestHere() {
+  const cwd = state.detail?.run?.cwd;
+  newRequest();
+  const sel = $('c-folder');
+  // An older mirrored session has no folder on record: ask for the path rather than guess one.
+  if (cwd && [...sel.options].some((o) => o.value === cwd)) sel.value = cwd;
+  else { sel.value = '__other'; $('c-path').value = cwd || ''; }
+  onFolderChange();
+  if (cwd) $('c-prompt').focus();
 }
 async function stopRun(id) {
   try { await api(`/api/runs/${rid(id)}/stop`, { method: 'POST' }); await refresh(); } catch (e) { notice(`Durdurulamadı: ${e.message}`); }
@@ -313,6 +332,7 @@ async function send(e) {
   const info = $('c-info');
   if (!prompt) return void (info.textContent = 'Önce bir şey yaz.');
   const reply = state.replyTo;
+  if (state.selected && !reply) return; // a selected run that takes no reply must not turn into a new request
   const cwd = ($('c-folder').value === '__other' ? $('c-path').value : $('c-folder').value).trim();
   if (!reply && !cwd) return void (info.textContent = 'Bir klasör seç ya da yaz.');
   const btn = $('c-send');
@@ -341,6 +361,7 @@ function autosize() {
 }
 function initComposer() {
   $('composer').addEventListener('submit', send);
+  $('c-here').addEventListener('click', newRequestHere);
   $('c-prompt').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(e); });
   $('c-prompt').addEventListener('input', autosize);
   $('c-folder').addEventListener('change', onFolderChange);
