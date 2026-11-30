@@ -66,7 +66,13 @@ kbd { font: 11px var(--mono); color: var(--muted); border: 1px solid var(--line)
 .shell { display: grid; grid-template-columns: 288px minmax(0, 1fr) auto; height: 100vh; }
 .side { background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 14px; padding: 14px 12px; min-height: 0; }
 .brand { display: flex; align-items: center; gap: 8px; padding: 2px 4px; font-size: 15px; }
-.mark { width: 18px; height: 18px; border-radius: 5px; background: var(--accent); box-shadow: inset 0 0 0 4px var(--side), inset 0 0 0 6px var(--accent); }
+.mark { width: 24px; height: 23px; flex: none; --mark-a: #0e7461; --mark-net: #4fb19f; --mark-core: var(--mark-a); }
+.mark-a { fill: var(--mark-a); stroke: var(--mark-a); }
+.mark-net { stroke: var(--mark-net); }
+.mark-node { fill: var(--mark-net); }
+.mark-core { fill: var(--mark-core); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .mark { --mark-a: var(--fg); --mark-core: var(--mark-net); } }
+:root[data-theme="dark"] .mark { --mark-a: var(--fg); --mark-core: var(--mark-net); }
 .conn { margin-left: auto; font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
 .conn::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--idle); }
 .conn.live::before { background: var(--accent); }

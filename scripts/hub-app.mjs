@@ -45,10 +45,11 @@ export function desiredShortcut(repoRoot = ROOT, node = process.execPath) {
     WorkingDirectory: repoRoot,
     WindowStyle: 7,
     Description: 'agent-os komuta paneli',
+    IconLocation: `${path.join(repoRoot, 'assets', 'brand', 'agent-os.ico')},0`,
   };
 }
 
-const FIELDS = ['TargetPath', 'Arguments', 'WorkingDirectory', 'WindowStyle', 'Description'];
+const FIELDS = ['TargetPath', 'Arguments', 'WorkingDirectory', 'WindowStyle', 'Description', 'IconLocation'];
 export const describe = (spec) => FIELDS.map((f) => `${f}: ${spec[f] ?? ''}`).join('\n');
 
 function writeShortcut(file, spec) {

@@ -30,5 +30,6 @@ test('desiredShortcut runs node on this script from the repo', () => {
   const s = desiredShortcut('C:\repo', 'C:\node.exe');
   assert.equal(s.TargetPath, 'C:\node.exe');
   assert.match(s.Arguments, /hub-app\.mjs"$/);
+  assert.match(s.IconLocation, /assets[\\/]brand[\\/]agent-os\.ico,0$/);
   assert.equal(s.WorkingDirectory, 'C:\repo');
 });
