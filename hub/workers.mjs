@@ -9,6 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { route, normalizeTask, recordDecision } from './router.mjs';
 import { similarRuns } from './retrieval.mjs';
+import { MAX_HOPS, chooseAccount, clearLimit, handoverPrompt, limitSignal, markLimit, modelFor, strictCodexArgs } from './failover.mjs';
 import { addWorktree, folderKey, isInside, projectsRoot } from './worktree.mjs';
 import { readAllQuota } from '../scripts/quota.mjs';
 
@@ -115,6 +116,7 @@ export function codexBin(env = process.env) {
 export function workerCommand(run, { env = process.env, home = os.homedir() } = {}) {
   if (run.target === 'codex') {
     const args = ['exec', '--json', '-s', run.sandbox || 'read-only', '--skip-git-repo-check', '-C', run.workdir];
+    if (run.strict) args.push(...strictCodexArgs(home, env));
     if (run.model) args.push('-m', run.model);
     if (run.resume_session) args.push('resume', run.resume_session);
     return { cmd: codexBin(env), args: [...args, '-'] };
@@ -162,7 +164,7 @@ function summaryOf(o) {
 }
 
 export function createWorkers({ db, home, readQuota = readAllQuota, commandFor = workerCommand, limits = LIMITS, env = process.env, userHome = os.homedir(), isWorker = isWorkerPid, timeoutMs = WORKER_TIMEOUT_MS,
-  kill = killTree, root = projectsRoot(env, userHome) }) {
+  kill = killTree, root = projectsRoot(env, userHome), now = Date.now }) {
   const procs = new Map();
   const st = {
     insertRun: db.prepare(`INSERT INTO runs (id, source, account, target, model, method, status, reason, project, task, cwd, prompt, sandbox, created_at)
@@ -174,13 +176,18 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
     queued: db.prepare("SELECT * FROM runs WHERE source = 'hub' AND status = 'queued' ORDER BY created_at, id"),
     setStatus: db.prepare('UPDATE runs SET status = ? WHERE id = ?'),
     running: db.prepare("UPDATE runs SET status = 'running', pid = ?, branch = ?, started_at = ? WHERE id = ?"),
-    thread: db.prepare('UPDATE runs SET parent_id = ?, resume_session = ?, workdir = ? WHERE id = ?'),
+    thread: db.prepare('UPDATE runs SET parent_id = ?, resume_session = ?, workdir = ?, strict = ? WHERE id = ?'),
+    hop: db.prepare('UPDATE runs SET hop = ?, not_before = ? WHERE id = ?'),
+    movedTo: db.prepare('SELECT id FROM runs WHERE parent_id = ? AND hop > 0'),
+    wake: db.prepare('UPDATE runs SET account = ?, target = ?, model = ?, reason = ?, not_before = ? WHERE id = ?'),
     workdir: db.prepare('UPDATE runs SET workdir = ? WHERE id = ?'),
     session: db.prepare('UPDATE runs SET session_id = ? WHERE id = ? AND session_id IS NULL'),
     end: db.prepare('UPDATE runs SET status = ?, exit_code = ?, summary = ?, ended_at = ? WHERE id = ?'),
     event: db.prepare('INSERT INTO events (ts, account, event, session_id, run_id, data) VALUES (?, ?, ?, ?, ?, ?)'),
   };
   const tx = (fn) => { db.exec('BEGIN'); try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } };
+
+  const quotaRows = () => { try { return readQuota(); } catch { return []; /* treated as unknown */ } };
 
   const PICKABLE = ['claude', 'claude2', 'codex'];
 
@@ -189,8 +196,14 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
     const parent = typeof parentId === 'string' ? st.get.get(parentId) : null;
     if (!parent || parent.source !== 'hub') bad('run not found');
     if (!FINAL.includes(parent.status)) bad(`run is ${parent.status}; wait until it ends`);
-    if (!parent.session_id) bad('run has no agent session to continue');
-    return dispatch({ prompt, cwd: parent.cwd, target: parent.target, task: { kind: 'other', writes: parent.sandbox === 'workspace-write' ? 'cwd' : 'none' } }, parent);
+    // A second child of this run would not show in the conversation.
+    const moved = st.movedTo.get(parent.id);
+    if (moved) bad(`run hit a usage limit and went on as ${moved.id}; reply to that run`);
+    // A run stopped while it waited for a limit has no session; the one before it has.
+    let from = parent;
+    while (from?.hop && !from.session_id) from = st.get.get(from.parent_id);
+    if (!from?.session_id) bad('run has no agent session to continue');
+    return dispatch({ prompt, cwd: parent.cwd, target: from.target, task: { kind: 'other', writes: parent.sandbox === 'workspace-write' ? 'cwd' : 'none' } }, { ...from, id: parent.id });
   }
 
   // A folder outside the projects root (home, .ssh, another disk) needs one approval, then it is known.
@@ -206,8 +219,7 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
     try { if (!fs.statSync(cwd).isDirectory()) bad('cwd is not a directory'); } catch (e) { if (e instanceof TypeError) throw e; bad('cwd does not exist'); }
     const raw = input.task ?? {};
     const task = normalizeTask({ ...raw, text: clip(raw.text ?? prompt, 2000) });
-    let quota = [];
-    try { quota = readQuota(); } catch { /* router treats it as unknown */ }
+    const quota = quotaRows();
     let near = null;
     try { near = similarRuns(db, task); } catch { /* retrieval is a hint, never a failure */ }
     const decision = route(task, { quota, similarRuns: near });
@@ -240,7 +252,7 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
     tx(() => {
       st.insertRun.run(runId, decision.target, decision.target, decision.model, decision.method, status, decision.reason,
         path.basename(cwd), clip(prompt.replace(/\s+/g, ' ').trim(), 200), cwd, prompt, sandbox, iso());
-      if (parent) st.thread.run(parent.id, parent.session_id, parent.workdir, runId);
+      if (parent) st.thread.run(parent.id, parent.session_id, parent.workdir, parent.strict, runId);
       if (decision.approval) st.insertApproval.run(runId, decision.risk.join(','), iso());
       recordDecision(db, task, decision, runId);
     });
@@ -249,9 +261,15 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
   }
 
   function pump() {
-    for (const run of st.queued.all()) {
+    for (const { id } of st.queued.all()) {
       // A nested pump (a start that failed at once) may have taken this run already.
-      if (procs.has(run.id) || st.get.get(run.id).status !== 'queued') continue;
+      let run = st.get.get(id);
+      if (procs.has(id) || run.status !== 'queued') continue;
+      if (run.not_before) {
+        if (run.not_before > now() / 1000) continue;
+        run = wake(run);
+        if (run.not_before) continue;
+      }
       const pool = poolOf(run.target);
       let busy = 0;
       for (const p of procs.values()) if (p.pool === pool) busy++;
@@ -259,15 +277,42 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
     }
   }
 
+  // The limit a job waited for has reset, or another account got room since. All may be full again.
+  function wake(run) {
+    const next = chooseAccount(db, quotaRows(), now());
+    st.wake.run(next.account, next.account, modelFor(db, run.parent_id, next.account), hopReason(next), next.until, run.id);
+    return st.get.get(run.id);
+  }
+
+  const hopReason = (next) => (next.until ? 'kullanım limiti: bütün hesaplar dolu, ilk limit sıfırlanınca devam edecek' : `kullanım limiti doldu, ${next.account} ile devam`);
+
+  /** Queues the rest of a limited job in the same folder with the same permissions; returns a note for the old run. */
+  function moveOn(id, limit) {
+    const run = st.get.get(id);
+    const quota = quotaRows();
+    markLimit(db, run.target, limit.until, quota, now());
+    if (run.hop >= MAX_HOPS) return `kullanım limiti: iş üst üste ${MAX_HOPS + 1} kez limite takıldı, durduruldu`;
+    const next = chooseAccount(db, quota, now());
+    const nextId = newRunId();
+    st.insertRun.run(nextId, next.account, next.account, modelFor(db, run.id, next.account), run.method, 'queued', hopReason(next),
+      run.project, run.task, run.cwd, run.prompt, run.sandbox, iso());
+    st.thread.run(run.id, null, run.workdir, run.strict || run.target !== 'codex' ? 1 : 0, nextId);
+    st.hop.run(run.hop + 1, next.until, nextId);
+    return `${run.target} kullanım limiti doldu, iş ${nextId} olarak ${next.until ? 'bekliyor' : `${next.account} ile sürüyor`}`;
+  }
+
   function start(run) {
-    const entry = { pool: poolOf(run.target), stopped: false, done: false, summary: null, stderr: '', error: null, child: null };
+    const entry = { pool: poolOf(run.target), stopped: false, done: false, summary: null, stderr: '', error: null, child: null, limit: null };
     procs.set(run.id, entry);
     try {
       let workdir = run.cwd;
       let branch = null;
-      if (run.workdir) workdir = run.workdir; // a reply works where its conversation started
-      else if (run.sandbox === 'workspace-write') ({ path: workdir, branch } = addWorktree(run.cwd, run.id, home));
+      if (run.workdir) {
+        workdir = run.workdir; // a reply or a job moved by a limit works where its conversation started
+        if (!fs.existsSync(workdir)) throw new Error(`calisma klasoru artik yok: ${workdir}`);
+      } else if (run.sandbox === 'workspace-write') ({ path: workdir, branch } = addWorktree(run.cwd, run.id, home));
       st.workdir.run(workdir, run.id);
+      const prompt = run.hop ? handoverPrompt(db, run) : run.prompt;
       const { cmd, args } = commandFor({ ...run, workdir }, { env, home: userHome });
       const child = spawn(cmd, args, { cwd: workdir, env: workerEnv(env, run.target, run.id, userHome), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
       entry.child = child;
@@ -277,7 +322,7 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
       child.on('error', (err) => { entry.error = err.message; finish(run, entry, null); });
       child.on('close', (code) => finish(run, entry, code));
       child.stdin.on('error', () => { /* worker exited before reading */ });
-      child.stdin.end(run.prompt);
+      child.stdin.end(prompt);
       readline.createInterface({ input: child.stdout }).on('line', (line) => onLine(run, entry, line));
       child.stderr.on('data', (c) => { entry.stderr = (entry.stderr + c).slice(-STDERR_KEEP); });
     } catch (err) {
@@ -295,6 +340,9 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
     st.event.run(iso(), run.account, `worker:${type}`.slice(0, 60), sid, run.id, clip(line, EVENT_CHARS));
     if (sid) st.session.run(sid, run.id);
     if (type === 'rate_limit_event') writeWorkerQuota(home, run.target, quotaFromRateLimit(obj));
+    const limit = limitSignal(run.target, obj);
+    if (limit !== undefined) entry.limit = limit;
+    if (limit === null) clearLimit(db, run.target);
     const s = summaryOf(obj);
     if (s) entry.summary = s;
   }
@@ -309,7 +357,16 @@ export function createWorkers({ db, home, readQuota = readAllQuota, commandFor =
     let summary = entry.summary;
     if (status === 'failed' && !summary) summary = entry.error || entry.stderr.trim() || `cikis kodu ${code}`;
     if (status === 'stopped' && !summary) summary = 'kullanici durdurdu';
-    st.end.run(status, code ?? null, clip(summary, SUMMARY_CHARS), iso(), run.id);
+    const end = () => st.end.run(status, code ?? null, clip(summary, SUMMARY_CHARS), iso(), run.id);
+    if (status === 'failed' && !entry.timedOut && entry.limit) {
+      const said = summary;
+      try {
+        tx(() => { summary = `${moveOn(run.id, entry.limit)} · ${said}`; end(); });
+      } catch (err) {
+        summary = `kullanım limiti doldu, iş başka hesaba geçirilemedi (${err.message}) · ${said}`;
+        end();
+      }
+    } else end();
     pump();
   }
 

@@ -20,7 +20,7 @@ export const STATUSES = ['queued', 'awaiting_approval', 'running', 'done', 'fail
 const ACTIVE = ['queued', 'awaiting_approval', 'running'];
 const RUN_ID = '([A-Za-z0-9_:-]{1,120})';
 const LIST_COLS = `id, source, account, target, model, method, status, reason, project, parent_id, session_id, agent_id,
-  agent_type, transcript, branch, task, summary, score, cwd, sandbox, exit_code, created_at, started_at, ended_at`;
+  agent_type, transcript, branch, task, summary, score, cwd, sandbox, exit_code, not_before, created_at, started_at, ended_at`;
 
 function bad(msg, status = 400) { throw Object.assign(new Error(msg), { status }); }
 

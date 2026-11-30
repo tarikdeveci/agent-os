@@ -68,6 +68,7 @@ export function readCodexQuota(sessionsDir = path.join(os.homedir(), '.codex', '
       row.five_hour = num(hit.rl.primary && hit.rl.primary.used_percent);
       row.seven_day = num(hit.rl.secondary && hit.rl.secondary.used_percent);
       row.resets_at = toSeconds(hit.rl.primary && hit.rl.primary.resets_at);
+      row.seven_resets_at = toSeconds(hit.rl.secondary && hit.rl.secondary.resets_at);
       row.age_min = ageMin(Number.isFinite(hit.ts) ? hit.ts : f.mtime, now);
       return row;
     } catch { /* unreadable file: try the next one */ }

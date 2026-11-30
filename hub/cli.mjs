@@ -186,12 +186,14 @@ export async function runForeground({ home = agentOsHome(), port = hubPort() } =
   const probe = createQuotaProbe({ home });
   let timer = null;
   let slowTimer = null;
+  let waitTimer = null;
   let closing = false;
   const shutdown = () => {
     if (closing) return;
     closing = true;
     clearInterval(timer);
     clearInterval(slowTimer);
+    clearInterval(waitTimer);
     workers.shutdown();
     stream.close();
     hub.close().finally(() => { db.close(); process.exit(0); });
@@ -209,6 +211,10 @@ export async function runForeground({ home = agentOsHome(), port = hubPort() } =
   slow();
   timer = setInterval(tick, INGEST_MS);
   slowTimer = setInterval(slow, SLOW_MS);
+  // Jobs waiting for a usage limit to reset start from here: no worker event may come before that.
+  waitTimer = setInterval(() => {
+    try { workers.pump(); } catch (err) { process.stderr.write(`agent-os hub pump: ${err?.stack || err}\n`); }
+  }, SLOW_MS);
   const file = pidPath(home);
   fs.writeFileSync(file, JSON.stringify({ pid: process.pid, port: bound, started_at: new Date().toISOString() }));
   const cleanup = () => {

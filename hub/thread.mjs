@@ -37,7 +37,7 @@ export function messagesOf(events) {
 
 /** The whole conversation a hub run belongs to, oldest first. */
 export function threadOf(db, id) {
-  const get = db.prepare("SELECT id, parent_id, status, target, model, prompt, summary, started_at, ended_at, created_at FROM runs WHERE id = ? AND source = 'hub'");
+  const get = db.prepare("SELECT id, parent_id, status, target, model, prompt, summary, reason, hop, not_before, started_at, ended_at, created_at FROM runs WHERE id = ? AND source = 'hub'");
   let root = get.get(id);
   if (!root) return [];
   for (let i = 0; i < MAX_RUNS && root.parent_id; i++) {

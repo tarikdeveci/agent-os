@@ -111,6 +111,7 @@ test('readCodexQuota takes the last token_count of a .jsonl.zst rollout', () => 
     assert.equal(row.five_hour, 33);
     assert.equal(row.seven_day, 44);
     assert.equal(row.resets_at, 1794925279);
+    assert.equal(row.seven_resets_at, 1794926279);
     assert.equal(row.age_min, 2);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

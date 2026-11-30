@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { agentOsHome } from '../scripts/hooks/state.mjs';
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 const SCHEMA = new URL('./schema.sql', import.meta.url);
 
 // node:sqlite is experimental in Node 22; keep its one-time warning off stderr.
@@ -72,4 +72,8 @@ const STEPS = {
     vec BLOB NOT NULL, ts TEXT NOT NULL, PRIMARY KEY (run_id, model))`],
   // A reply resumes the parent's agent session in the parent's working folder.
   4: ['resume_session TEXT', 'workdir TEXT'].map((c) => `ALTER TABLE runs ADD COLUMN ${c}`),
+  // Usage limit failover. hop: how many limits in a row this job has hit; not_before: wait until then
+  // (unix seconds); strict: the job started on Claude, so Codex gets no MCP servers either.
+  5: ['hop INTEGER NOT NULL DEFAULT 0', 'not_before INTEGER', 'strict INTEGER NOT NULL DEFAULT 0']
+    .map((c) => `ALTER TABLE runs ADD COLUMN ${c}`),
 };

@@ -74,10 +74,17 @@ export function riskOf(task, rules = loadRules()) {
 // A window at 100% stays full until its reset time, even when the numbers are old.
 const blocked = (pct, resetsAt, nowSec) => Number(pct) >= 100 && Number(resetsAt) > nowSec;
 
-function quotaState(row, rules, now = Date.now()) {
+/** When the account's full windows have all reset (unix seconds), or null when none is full. */
+export function blockedUntil(row, now = Date.now()) {
+  if (!row) return null;
+  const ends = [[row.five_hour, row.resets_at], [row.seven_day, row.seven_resets_at]]
+    .filter(([pct, end]) => blocked(pct, end, now / 1000)).map(([, end]) => Number(end));
+  return ends.length ? Math.max(...ends) : null;
+}
+
+export function quotaState(row, rules, now = Date.now()) {
   if (!row) return 'unknown';
-  const nowSec = now / 1000;
-  if (blocked(row.five_hour, row.resets_at, nowSec) || blocked(row.seven_day, row.seven_resets_at, nowSec)) return 'full';
+  if (blockedUntil(row, now)) return 'full';
   if (row.five_hour === null || row.five_hour === undefined) return 'unknown';
   // Desktop sessions do not run the statusline, so old numbers are not trusted.
   if (row.age_min === null || row.age_min === undefined || row.age_min > rules.stale_min) return 'unknown';

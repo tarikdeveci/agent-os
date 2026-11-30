@@ -49,6 +49,22 @@ test('a v1 database is upgraded to the current version with worker columns and t
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
+test('a v4 database gets the failover columns and keeps its runs', async () => {
+  const home = tmp();
+  try {
+    const db = await openDb(dbPath(home));
+    for (const c of ['hop', 'not_before', 'strict']) db.exec(`ALTER TABLE runs DROP COLUMN ${c}`);
+    db.prepare("INSERT INTO runs (id, source, status) VALUES ('old', 'hub', 'done')").run();
+    setMeta(db, 'schema_version', 4);
+    db.close();
+    const again = await openDb(dbPath(home));
+    const row = again.prepare("SELECT hop, not_before, strict FROM runs WHERE id = 'old'").get();
+    assert.deepEqual({ ...row }, { hop: 0, not_before: null, strict: 0 });
+    assert.equal(Number(getMeta(again, 'schema_version')), SCHEMA_VERSION);
+    again.close();
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
 test('a newer schema version on disk is refused', async () => {
   const home = tmp();
   try {

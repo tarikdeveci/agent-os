@@ -75,6 +75,9 @@ const runTitle = (r) => r.agent_type || r.task || r.id;
 const runAccount = (r) => r.account || r.target || '';
 const inProject = (r) => !state.project || r.project === state.project;
 const statusTr = (s) => STATUS_TR[s] ?? s;
+// A job whose accounts are all at their limit stays queued until the first one resets.
+const waiting = (r) => r.status === 'queued' && Boolean(r.not_before);
+const statusLine = (r) => (waiting(r) ? `limit bekliyor, ${fmtTime(r.not_before)} devam eder` : statusTr(r.status));
 // Run ids look like cs:<uuid>; the server matches the raw path, so ':' must stay as it is.
 const rid = (id) => encodeURIComponent(id).replace(/%3A/gi, ':');
 
@@ -137,7 +140,7 @@ function renderRuns() {
   const node = (r) => {
     const children = kids.get(r.id) || [];
     const live = ACTIVE.includes(r.status);
-    const meta = [runAccount(r), live ? (state.lastStep.get(r.id) || statusTr(r.status)) : statusTr(r.status), fmtDur(r)].filter(Boolean).join(' · ');
+    const meta = [runAccount(r), (live && !waiting(r) && state.lastStep.get(r.id)) || statusLine(r), fmtDur(r)].filter(Boolean).join(' · ');
     return el('li', { role: 'treeitem', 'aria-expanded': children.length ? 'true' : null },
       el('button', { class: `row${live ? '' : ' old'}`, type: 'button', 'aria-selected': state.selected === r.id ? 'true' : 'false', title: r.summary || runTitle(r), onclick: () => select(r.id) },
         el('span', { class: `dot ${r.status}`, 'aria-hidden': 'true' }),
@@ -168,7 +171,8 @@ let stick = true; // follow the newest message unless the user scrolled up
 function renderThread(thread) {
   const out = [];
   for (const t of thread) {
-    out.push(el('div', { class: 'msg user' }, t.prompt || ''));
+    // After a usage limit the same request goes on elsewhere; repeating it would look like a new message.
+    out.push(t.hop ? el('div', { class: 'msg tool' }, t.reason || 'başka hesapla devam') : el('div', { class: 'msg user' }, t.prompt || ''));
     for (const m of t.messages || []) {
       if (m.role === 'tool') out.push(el('div', { class: 'msg tool', title: fmtTime(m.ts) }, m.text));
       else out.push(el('div', { class: 'msg assistant' }, el('div', { class: 'who' }, `${t.target || 'ajan'}${t.model ? ` · ${t.model}` : ''}`), el('div', {}, m.text)));
@@ -177,7 +181,7 @@ function renderThread(thread) {
     const showSummary = !live && t.summary && !(t.messages || []).length;
     out.push(el('div', { class: `turnline${live ? ' live' : ''}` },
       el('span', { class: `dot ${t.status}`, 'aria-hidden': 'true' }),
-      [statusTr(t.status), t.target, t.started_at ? fmtDur(t) : '', live ? 'yazıyor…' : '', showSummary ? t.summary : ''].filter(Boolean).join(' · ')));
+      [statusLine(t), waiting(t) ? '' : t.target, t.started_at ? fmtDur(t) : '', live && !waiting(t) ? 'yazıyor…' : '', showSummary ? t.summary : ''].filter(Boolean).join(' · ')));
   }
   $('thread').replaceChildren(...out);
   const chat = $('chat');
@@ -188,7 +192,7 @@ function renderMore(d) {
   const kv = (k, v) => (v === null || v === undefined || v === '' ? [] : [el('dt', {}, k), el('dd', {}, String(v))]);
   $('more-body').replaceChildren(...[
     el('dl', { class: 'kv' },
-      kv('Durum', statusTr(r.status)), kv('Hesap', runAccount(r)), kv('Model', r.model), kv('Proje', r.project),
+      kv('Durum', statusLine(r)), kv('Hesap', runAccount(r)), kv('Model', r.model), kv('Proje', r.project),
       kv('Süre', fmtDur(r)), kv('Puan', r.score ? `${r.score}/5` : null),
       kv('Yönlendirme', d.route ? `${d.route.target}${d.route.rule_id ? ` (${d.route.rule_id})` : ''}: ${d.route.reason || ''}` : r.reason),
       kv('Branch', d.branch), kv('Klasör', r.cwd), kv('Transkript', d.transcript), kv('Kimlik', r.id)),
@@ -233,7 +237,7 @@ function setHeader(last) {
   $('title').textContent = runTitle(state.detail.run);
   chip.hidden = false;
   chip.className = `chip ${last.status}`;
-  chip.replaceChildren(el('span', { class: `dot ${last.status}`, 'aria-hidden': 'true' }), statusTr(last.status));
+  chip.replaceChildren(el('span', { class: `dot ${last.status}`, 'aria-hidden': 'true' }), waiting(last) ? 'limit bekliyor' : statusTr(last.status));
   $('stop').hidden = !(ACTIVE.includes(last.status) && last.source !== 'collector' && (state.detail.run.source === 'hub' || last.source === 'hub'));
   $('stop').onclick = () => stopRun(last.id);
   $('more-toggle').hidden = false;
