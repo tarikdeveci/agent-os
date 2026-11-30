@@ -144,7 +144,7 @@ test('stream: an ingested event, a run status change and a quota change reach th
 }));
 
 test('panel files load without the token, with a strict CSP', () => withApi(async ({ port }) => {
-  for (const [p, type] of [['/', 'text/html'], ['/panel/app.js', 'text/javascript'], ['/panel/style.css', 'text/css']]) {
+  for (const [p, type] of [['/', 'text/html'], ['/panel/app.js', 'text/javascript'], ['/panel/style.css', 'text/css'], ['/panel/favicon.svg', 'image/svg+xml']]) {
     const r = await fetch(`http://127.0.0.1:${port}${p}`);
     assert.equal(r.status, 200, p);
     assert.equal(r.headers.get('content-type'), `${type}; charset=utf-8`);
@@ -156,7 +156,7 @@ test('panel files load without the token, with a strict CSP', () => withApi(asyn
   const js = await (await fetch(`http://127.0.0.1:${port}/panel/app.js`)).text();
   assert.equal(/innerHTML|outerHTML|insertAdjacentHTML|eval\(/.test(js), false, 'panel builds DOM with textContent only');
   assert.equal(/\bstyle: /.test(js), false, 'no style attributes: the CSP blocks them');
-  assert.equal((await fetch(`http://127.0.0.1:${port}/panel/yok.js`)).status, 401, 'only the three panel files skip auth');
+  assert.equal((await fetch(`http://127.0.0.1:${port}/panel/yok.js`)).status, 401, 'only the panel files skip auth');
 }));
 
 test('diffStat reports changed and untracked files in a run worktree', async () => {

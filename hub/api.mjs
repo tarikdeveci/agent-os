@@ -231,7 +231,7 @@ export function createStream(db, { intervalMs = 1000, pingMs = 15000, maxClients
   };
 }
 
-const STATIC = { '/': ['index.html', 'text/html'], '/panel/app.js': ['app.js', 'text/javascript'], '/panel/style.css': ['style.css', 'text/css'] };
+const STATIC = { '/': ['index.html', 'text/html'], '/panel/app.js': ['app.js', 'text/javascript'], '/panel/style.css': ['style.css', 'text/css'], '/panel/favicon.svg': ['favicon.svg', 'image/svg+xml'] };
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /** The panel's static files. They hold no data, so they load without the token; the API calls need it. */

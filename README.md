@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo-dark.svg">
+    <img src="assets/brand/logo.svg" alt="agent-os" width="420">
+  </picture>
+</p>
+
 # agent-os
 
 **One source of truth for a fleet of specialized AI subagents — deployed to both Claude Code and OpenAI Codex.**
