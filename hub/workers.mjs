@@ -115,7 +115,9 @@ export function codexBin(env = process.env) {
 
 export function workerCommand(run, { env = process.env, home = os.homedir() } = {}) {
   if (run.target === 'codex') {
-    const args = ['exec', '--json', '-s', run.sandbox || 'read-only', '--skip-git-repo-check', '-C', run.workdir];
+    // A worker that may write gets full access (commands, network, git push), like the Claude one below.
+    const sandbox = run.sandbox === 'workspace-write' ? 'danger-full-access' : 'read-only';
+    const args = ['exec', '--json', '-s', sandbox, '--skip-git-repo-check', '-C', run.workdir];
     if (run.strict) args.push(...strictCodexArgs(home, env));
     if (run.model) args.push('-m', run.model);
     if (run.resume_session) args.push('resume', run.resume_session);
@@ -126,7 +128,9 @@ export function workerCommand(run, { env = process.env, home = os.homedir() } = 
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--strict-mcp-config'];
   if (run.model) args.push('--model', run.model);
   if (run.resume_session) args.push('--resume', run.resume_session);
-  if (run.sandbox === 'workspace-write') args.push('--permission-mode', 'acceptEdits');
+  // In -p mode nobody can answer a permission prompt, so acceptEdits refused every test, git or curl
+  // command. A worker that may write runs all of them, git push included (the user's choice).
+  if (run.sandbox === 'workspace-write') args.push('--permission-mode', 'bypassPermissions');
   // A shell can write files too, so a read-only worker gets none.
   else args.push('--disallowedTools', 'Edit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell');
   return { cmd: claudeBin(env, home), args };

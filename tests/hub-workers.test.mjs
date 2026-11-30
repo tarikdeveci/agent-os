@@ -62,9 +62,11 @@ test('workerCommand builds claude -p and codex exec with stdin prompts', () => {
   assert.equal(c.cmd, 'C');
   assert.deepEqual(c.args, ['-p', '--output-format', 'stream-json', '--verbose', '--strict-mcp-config', '--model', 'sonnet', '--disallowedTools', 'Edit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell']);
   const w = workerCommand({ target: 'claude', model: null, sandbox: 'workspace-write', workdir: 'W' }, { env });
-  assert.ok(w.args.includes('acceptEdits'));
+  // a worker that may write runs every command without asking: there is nobody to ask in -p mode
+  assert.deepEqual(w.args.slice(-2), ['--permission-mode', 'bypassPermissions']);
+  assert.ok(!w.args.includes('--disallowedTools'));
   const x = workerCommand({ target: 'codex', model: null, sandbox: 'workspace-write', workdir: 'W' }, { env });
-  assert.deepEqual([x.cmd, x.args], ['X', ['exec', '--json', '-s', 'workspace-write', '--skip-git-repo-check', '-C', 'W', '-']]);
+  assert.deepEqual([x.cmd, x.args], ['X', ['exec', '--json', '-s', 'danger-full-access', '--skip-git-repo-check', '-C', 'W', '-']]);
   assert.match(newRunId(), /^hub-\d{14}-[0-9a-f]{6}$/);
 });
 
